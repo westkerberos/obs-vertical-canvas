@@ -7,6 +7,7 @@ on:
       - main
       - 'feature/tiktok-native-ebc-combined'
       - 'fix/tiktok-preflight-warnings-20261127'
+      - 'fix/canvas-tiktok-shutdown-final-20261128'
       - 'release/**'
     tags:
       - '*'
