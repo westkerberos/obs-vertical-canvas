@@ -703,7 +703,7 @@ bool obs_module_load(void)
 		return false;
 	}
 
-	blog(LOG_INFO, "[Vertical Canvas] loaded version %s", PROJECT_VERSION);
+	blog(LOG_INFO, "[Vertical Canvas] loaded version %s (WEST build %s, commit %s)", PROJECT_VERSION, WEST_BUILD_ID, WEST_BUILD_COMMIT);
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
