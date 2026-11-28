@@ -76,7 +76,7 @@ Do not perform first-time failure injection during a critical public stream.
 
 ## Release gates
 
-**Current additional candidate code:** strict EBC no-fallback change committed to PR #9 branch at `f774252ee3b620d201f352cde3b3520cc3f1d849`. Windows x64 compile/package and runtime validation for that commit are pending; do not install it as a production DLL yet.
+**Current additional candidate code:** strict EBC no-fallback change committed to PR #9 branch at `3dd3d9e1a56631c3563fb9eec57182aab72b00c1`. Windows x64 compile/package and runtime validation for that commit are pending; do not install it as a production DLL yet.
 
 
 - [x] OBS 33.0.3 Windows x64 build/package: Vertical Canvas 1.6.8.
