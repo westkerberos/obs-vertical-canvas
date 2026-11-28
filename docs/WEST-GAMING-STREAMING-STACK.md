@@ -1,6 +1,6 @@
 # WEST Gaming Streaming Stack — Source of Truth
 
-**Status date:** 2026-11-27  
+**Status date:** 2026-11-28  
 **Vertical Canvas integration merge:** `8c64a52994fd10fbc2414ea7bf98e7ee02975f42` ([PR #6 merged](https://github.com/westkerberos/obs-vertical-canvas/pull/6))  
 **Multistream integration merge:** `6d4c0922f60ddd0012778c69dc7584a0cef55d15` ([PR #2 merged](https://github.com/westkerberos/obs-aitum-multistream/pull/2))  
 **Target host:** OBS Studio 33.0.3 · Windows x64  
@@ -28,7 +28,7 @@ The Aitum plugins are a **matched pair**. Do not install the official upstream A
 |---|---|---|
 | OBS Studio | Main Canvas, source/scene graph, global audio, output API and plugin loading | WEST destination/session policy |
 | WEST Aitum Multistream | Main Canvas destination UI/output lifecycle, Twitch Enhanced Broadcasting negotiation/output, Vertical Canvas destination list/start-stop UI, TikTok configuration bridge | TikTok cookies, LIVE session, signing, TikTok ingest or Dual LIVE runtime |
-| WEST Vertical Canvas | Portrait canvas/scenes, vertical destination outputs, Twitch EBC portrait-video encoder lookup/reuse, shared independent vertical fallback, TikTok account/session/output/safety/Dual LIVE | Twitch EBC negotiation itself or a duplicate Multistream Twitch output |
+| WEST Vertical Canvas | Portrait canvas/scenes, vertical destination outputs, Twitch EBC portrait-video encoder lookup/reuse, explicitly configured independent vertical encoders, TikTok account/session/output/safety/Dual LIVE | Twitch EBC negotiation itself or a duplicate Multistream Twitch output |
 | OBS DirectShow patch (`win-dshow.dll`) | Optional packet-level native MJPEG webcam recorder inside OBS's Windows DirectShow module | Aitum output/encoder orchestration |
 | DroidCam OBS | Optional DroidCam camera source | Native DirectShow MJPEG recorder and Aitum streaming outputs |
 
@@ -50,7 +50,7 @@ Multistream negotiates Twitch EBC and owns the EBC RTMP output. With Vertical Ca
 
 Vertical Canvas locates the active Multistream EBC output and reuses the highest-resolution portrait video encoder that matches its vertical canvas. The tested 1080×1920 track is named like `aitum_twitch_ebc_video_3_Twitch Output`.
 
-This reuses the same OBS video-encoder object; it does not create another vertical NVENC instance for every opted-in destination. The feature is conditional on EBC being active and the track matching. Per-destination independent encoders and the shared independent fallback remain available.
+This reuses the same OBS video-encoder object; it does not create another vertical NVENC instance for every opted-in destination. The feature is conditional on EBC being active and the exact required portrait track matching. Destinations that explicitly opt out of EBC may use their separately configured independent encoder. An output that selects the reserved EBC encoder is not allowed to fall back to a lower-resolution track or create an independent encoder.
 
 ### TikTok Dual LIVE
 
@@ -63,22 +63,37 @@ These are distinct, independent encoder routes. **For the current WEST Gaming pr
 
 Twitch being active does not, by itself, satisfy the Main Canvas requirement. Conversely, YouTube horizontal being active does not provide Twitch EBC's portrait track.
 
+### Mandatory encoder invariants for WEST Gaming
+
+- **TikTok Portrait:** automatic mode uses the highest-resolution Twitch EBC portrait encoder that satisfies the configured Portrait canvas. The current profile requires the exact **1080×1920** track. A same-aspect **360×640** track is not an acceptable substitute. If the required track is absent or inactive, do not start TikTok Portrait using a smaller track or a newly created independent encoder.
+- **TikTok Landscape:** automatic mode reuses the actual video encoder and audio encoder 0 from the active **YouTube Horizontal / OBS Main Canvas** output. In the current profile this is the **2560×1440 HEVC/H.265, 25 Mbps** YouTube encoder. It must never be sourced from Twitch EBC and must not create a second landscape encoder.
+- The EBC selector `__aitum_twitch_ebc_vertical__` is a strict dependency, not a preference. If it cannot be satisfied, block only the destination requiring it. In Start All, skip that destination and continue starting unrelated enabled destinations. The separate manual encoder/layout editor remains an explicit user-selected override; it is never an automatic fallback.
+- Do not infer ownership from codec or bitrate. Confirm the source output and encoder object in the OBS log.
+
+### Mandatory fault-containment and shutdown policy
+
+A platform ending or rejecting one output (policy restriction, LIVE status rejection, RTMP disconnect, timeout or output-stop callback) must affect only that platform's output/session. It must not close OBS, call a global OBS exit/stop operation, or stop unrelated YouTube, Twitch EBC, Instagram, recording or replay outputs. TikTok Portrait and Landscape belong to one TikTok session: their own cleanup may coordinate those two feeds, but must not reach across to other platforms. A Landscape-only failure must not force-stop TikTok Portrait.
+
+During deliberate OBS exit, each plugin must disconnect callbacks, request asynchronous output stops, wait for outputs and every shared encoder consumer to become inactive, and only then release output/service/encoder/canvas/source references. If inactivity cannot be proven before the shutdown deadline, retain the referenced objects until process exit instead of freeing resources that may still be in use.
+
+The engineering acceptance target is **no WEST-plugin-induced OBS crash or cross-platform stream termination when one platform output fails or is closed**. Absolute immunity from unrelated OBS-core, operating-system, hardware-driver or third-party-plugin failures cannot be guaranteed; those are outside these two plugins' control.
+
 ### Recommended pre-flight start order
 
 Use this predictable sequence for the user's current profile:
 
 1. **Twitch EBC** — start it and wait until Twitch is connected and its EBC tracks are initialized.
-2. **YouTube Vertical** — start only after Twitch EBC; confirm it selects the 1080×1920 EBC track rather than a fallback NVENC.
+2. **YouTube Vertical** — start only after Twitch EBC; confirm it selects the exact 1080×1920 EBC track. Do not substitute 360×640 or an independent NVENC when this destination is configured to require EBC.
 3. **YouTube Horizontal** — start the Main Canvas output. This supplies the encoder objects required by TikTok Landscape.
 4. **Instagram Vertical** — start after EBC if its destination is configured to reuse that track.
 5. **TikTok Dual LIVE** — start last, after Portrait's selected encoder is ready and the Main Canvas horizontal output is active.
 
 The exact position of YouTube Vertical and Instagram relative to YouTube Horizontal does not affect TikTok's Main Canvas prerequisite. The order above is the recommended repeatable operator checklist, not a claim that every target requires every preceding destination.
 
-Vertical Canvas now includes explicit pre-flight prompts:
-- If an output is configured for Twitch EBC but the EBC vertical track is unavailable, it asks whether to start Twitch first or explicitly continue with an independent vertical encoder (with a warning about extra encoder load).
-- If TikTok Dual LIVE cannot find an active Main Canvas output, it shows a specific OBS-level warning even when the Vertical Canvas dock is hidden.
-- The EBC pre-flight applies to both individual destination start and Start All.
+Vertical Canvas pre-flight is a hard dependency check:
+- If an output selects the reserved Twitch EBC encoder and the exact configured portrait track is unavailable, block that output. Never offer or perform a smaller-resolution or independent-encoder fallback.
+- In Start All, skip only EBC-dependent outputs that cannot obtain the exact track; continue starting other eligible outputs.
+- If TikTok Dual LIVE cannot obtain the active YouTube/Main Canvas output, block only TikTok Dual LIVE and show a specific OBS-level warning even when the Vertical Canvas dock is hidden.
 
 ### Audio is not a single shared EBC path
 
@@ -163,7 +178,7 @@ Observed in the 13:01 session:
 - TikTok then found/reused the EBC portrait encoder; both portrait and landscape RTMP feeds connected to TikTok and stayed active until manual stop.
 - No TikTok RTMP errors were recorded in that final tested session.
 
-The evidence supports the pre-flight order above. It does not prove all destinations, all TikTok methods, long-duration streaming or all failure paths have been runtime-tested.
+The evidence supports the pre-flight order and encoder ownership above. The 12:50 independent vertical fallback was observed in an earlier diagnostic session only; it is not acceptable in the target configuration. The no-fallback code is now committed on the PR #9 branch, but its Windows x64 build and runtime validation are still pending.
 
 ## 8. Paired validation matrix
 
@@ -175,12 +190,12 @@ For every update, record OBS build, Windows build, GPU driver, plugin commit SHA
 4. Start YouTube Vertical and inspect the actual EBC encoder object name/identity.
 5. Start YouTube Horizontal; confirm the Main Canvas output is active.
 6. Start Instagram Vertical and TikTok. Test TikTok Portrait and Dual LIVE separately.
-7. Test Start All and individual start/stop. Confirm pre-flight prompts appear when EBC or Main Canvas prerequisites are missing.
-8. Test one output disconnecting while independent targets remain active; test reconnect and complete shutdown.
+7. Test Start All and individual start/stop. When the exact EBC track is missing, confirm only EBC-dependent destinations are skipped, with no downgrade or independent fallback. When YouTube/Main Canvas is missing, confirm only TikTok Dual LIVE is blocked.
+8. Inject one platform output failure at a time (TikTok Portrait, TikTok Landscape, Twitch EBC, YouTube Horizontal, Instagram). Confirm OBS remains open, unrelated outputs continue transmitting, and a Landscape-only failure does not force-stop Portrait.
 9. Measure NVENC/3D engine use with the intended combination; check for duplicate vertical encoder creation.
 10. Test Custom RTMP, LIVE Studio Desktop, Mobile Camera LIVE, Mobile screen capture restrictions, Streamlabs and Dual LIVE eligibility.
 11. Test DirectShow 4K MJPEG video-only and video+audio; check MOV integrity, timing, source deactivation/reactivation and long recordings.
-12. Test OBS restart/profile switch and at least ten stream start/stop cycles; then perform an extended soak test.
+12. Test OBS restart/profile switch, at least ten stream start/stop cycles, repeated OBS close/reopen with outputs active/reconnecting/externally stopped, and an extended soak test. If shutdown cannot prove inactivity, verify that references are retained until process exit.
 
 ### Current test status (27 November 2026)
 
@@ -191,7 +206,7 @@ For every update, record OBS build, Windows build, GPU driver, plugin commit SHA
 | DirectShow patched `win-dshow.dll` Windows x64 compile/package against OBS 33.0.3 | **Passed** — workflow [#46035805651](https://github.com/westkerberos/ChatGPT/actions/runs/46035805651) |
 | TikTok Dual LIVE with correct prerequisites, in the user's 13:01 log | **Passed for a short session**; portrait + landscape active until manual stop |
 | Twitch EBC 1080×1920 encoder detection/reuse in 13:01 log | **Observed working** |
-| TikTok missing-prerequisite prompts | **Included in the Vertical Canvas 1.6.8 Windows x64 build**; OBS runtime verification still pending |
+| TikTok EBC no-fallback gate | **Code committed on PR #9 branch** (`f774252ee3b620d201f352cde3b3520cc3f1d849`); Windows x64 build and runtime verification pending |
 | YouTube Vertical and Instagram with EBC in the same paired test session | **Not yet evidenced by the two uploaded logs** |
 | DShow real-camera 4K MJPEG recording, MOV/audio integrity | **Not yet runtime-validated** |
 | Long-duration soak, ten-cycle stop/restart, failure injection | **Pending** |
