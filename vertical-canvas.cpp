@@ -62,7 +62,6 @@ OBS_MODULE_USE_DEFAULT_LOCALE("vertical-canvas", "en-US")
 
 #define CANVAS_NAME "Aitum Vertical"
 
-// WEST Windows x64 CI candidate: build this strict no-fallback source revision.
 static constexpr char TWITCH_EBC_VERTICAL_ENCODER[] = "__aitum_twitch_ebc_vertical__";
 
 static bool IsTwitchEbcVerticalEncoderSelected(obs_data_t *settings)
