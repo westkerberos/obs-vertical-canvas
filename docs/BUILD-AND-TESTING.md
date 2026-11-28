@@ -1,6 +1,6 @@
 # Build and verification — WEST Gaming Vertical Canvas
 
-**Status date:** 27 November 2026  
+**Status date:** 28 November 2026  
 **Target:** OBS Studio 33.0.3 · Windows x64
 
 ## Matched source branches
@@ -39,7 +39,7 @@ The user supplied two OBS 33.0.3 logs.
 
 **12:50 session (Multistream 1.0.9, Vertical Canvas 1.6.7):**
 - A TikTok start without Main Canvas failed with the explicit message that the OBS Main Canvas streaming output was unavailable.
-- A later attempt before Twitch EBC was active used the independent vertical-encoder fallback.
+- A later attempt before Twitch EBC was active used the independent vertical-encoder fallback in the prior implementation. This is historical evidence, not an allowed behavior in the required target build.
 - After Twitch EBC started, Vertical Canvas found/reused the 1080×1920 portrait track; TikTok Portrait and Landscape connected and stayed active until manual stop.
 - Earlier Landscape attempts saw RTMP socket resets. The logs do not prove those resets were caused solely by the fallback encoder.
 
@@ -62,17 +62,22 @@ Use a clean OBS 33.0.3 portable profile first. Record the exact OBS build, Windo
 5. Start YouTube Horizontal/Main Canvas.
 6. Start Instagram Vertical.
 7. Start TikTok Dual LIVE; confirm Portrait and Landscape, with Main Canvas already active.
-8. Test missing EBC and missing Main Canvas prompts, both individual destination start and Start All. Verify cancel and explicit independent-encoder fallback.
-9. Test independent encoder override and no-EBC fallback.
-10. Test Custom RTMP, LIVE Studio Desktop, LIVE Studio Mobile (Camera LIVE and screen-capture restriction) and Streamlabs.
-11. Disconnect one destination; confirm other outputs remain alive, retries are not duplicated and stop/shutdown cleanup is idempotent.
-12. Measure NVENC/3D engine use and actual encoder counts; compare with the pre-update baseline.
-13. Test profile save/reload, OBS restart, profile switch and at least ten start/stop cycles; run a long soak test.
-14. Test DirectShow 4K MJPEG video-only and video+audio, MOV integrity, timing, source hide/show/deactivation/reactivation and long-duration recording.
+8. Remove or withhold the exact 1080×1920 Twitch EBC portrait track. Confirm the EBC-selected destination refuses to start: no 360×640 substitution and no independent NVENC fallback.
+9. Repeat through Start All. Confirm only the EBC-dependent destination is skipped and all unrelated enabled destinations still start. Confirm a missing YouTube/Main Canvas blocks only TikTok Dual LIVE.
+10. Test the explicit manual advanced encoder/layout override separately; it remains available only when deliberately selected and is never entered automatically as a fallback.
+11. Test Custom RTMP, LIVE Studio Desktop, LIVE Studio Mobile (Camera LIVE and screen-capture restriction) and Streamlabs.
+12. Inject one failure/rejection at a time (TikTok Portrait, TikTok Landscape, Twitch EBC, YouTube Horizontal, Instagram). Confirm OBS remains open and every unrelated output remains active; confirm a Landscape-only failure does not force-stop Portrait.
+13. Measure NVENC/3D engine use and actual encoder counts; compare with the pre-update baseline.
+14. Test profile save/reload, OBS restart, profile switch and at least ten start/stop cycles; run a long soak test.
+15. Test DirectShow 4K MJPEG video-only and video+audio, MOV integrity, timing, source hide/show/deactivation/reactivation and long-duration recording.
+16. Close OBS with outputs active, connecting, reconnecting and externally stopped. Repeat close/reopen cycles. Verify asynchronous outputs and encoders are inactive before references are released; if shutdown cannot prove inactivity, verify references are retained until process exit.
 
 Do not perform first-time failure injection during a critical public stream.
 
 ## Release gates
+
+**Current additional candidate code:** strict EBC no-fallback change committed to PR #9 branch at `f774252ee3b620d201f352cde3b3520cc3f1d849`. Windows x64 compile/package and runtime validation for that commit are pending; do not install it as a production DLL yet.
+
 
 - [x] OBS 33.0.3 Windows x64 build/package: Vertical Canvas 1.6.8.
 - [x] OBS 33.0.3 Windows x64 build/package: Multistream 1.0.10.
@@ -81,7 +86,7 @@ Do not perform first-time failure injection during a critical public stream.
 - [x] Missing EBC/Main Canvas pre-flight prompts included in the Vertical Canvas 1.6.8 Windows x64 build (runtime prompt behaviour still pending).
 - [ ] Runtime check of the exact 1.6.8 Safe Areas build in OBS.
 - [ ] Runtime check of YouTube Vertical and Instagram in the same EBC session.
-- [ ] Full TikTok methods/Dual LIVE regression and failure/reconnect tests on the exact 1.6.8 + 1.0.10 pair.
+- [ ] Full TikTok methods/Dual LIVE regression on the exact paired commits, including strict 1080×1920 Portrait/no-fallback, YouTube Main Canvas Landscape reuse, per-platform failure isolation and OBS shutdown/reopen.
 - [ ] Real-camera DirectShow 4K MJPEG recording and A/V sync.
 - [ ] Long-duration soak, ten-cycle restart tests and NVENC baseline comparison.
 - [ ] Source-license/provenance blockers independently cleared or remediated.
