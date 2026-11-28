@@ -83,7 +83,7 @@ Do not perform first-time failure injection during a critical public stream.
 - [x] OBS 33.0.3 Windows x64 build/package: Multistream 1.0.10.
 - [x] OBS 33.0.3 Windows x64 build/package: DirectShow win-dshow.dll patch.
 - [x] Short-session runtime evidence: Twitch EBC, Main Canvas and TikTok Dual LIVE working with the previous 1.6.7 pair.
-- [x] Missing EBC/Main Canvas pre-flight prompts included in the Vertical Canvas 1.6.8 Windows x64 build (runtime prompt behaviour still pending).
+- [x] Main Canvas missing-output warning included in the earlier Vertical Canvas 1.6.8 Windows x64 build. The EBC fallback prompt in that earlier package is superseded by the strict no-fallback source change on PR #9 branch `3dd3d9e1a56631c3563fb9eec57182aab72b00c1`; that new code still needs its own Windows build and runtime test.
 - [ ] Runtime check of the exact 1.6.8 Safe Areas build in OBS.
 - [ ] Runtime check of YouTube Vertical and Instagram in the same EBC session.
 - [ ] Full TikTok methods/Dual LIVE regression on the exact paired commits, including strict 1080×1920 Portrait/no-fallback, YouTube Main Canvas Landscape reuse, per-platform failure isolation and OBS shutdown/reopen.
