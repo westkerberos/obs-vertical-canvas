@@ -206,12 +206,19 @@ For every update, record OBS build, Windows build, GPU driver, plugin commit SHA
 | DirectShow patched `win-dshow.dll` Windows x64 compile/package against OBS 33.0.3 | **Passed** — workflow [#46035805651](https://github.com/westkerberos/ChatGPT/actions/runs/46035805651) |
 | TikTok Dual LIVE with correct prerequisites, in the user's 13:01 log | **Passed for a short session**; portrait + landscape active until manual stop |
 | Twitch EBC 1080×1920 encoder detection/reuse in 13:01 log | **Observed working** |
-| TikTok EBC no-fallback gate | **Code committed on PR #9 branch** (`f774252ee3b620d201f352cde3b3520cc3f1d849`); Windows x64 build and runtime verification pending |
+| TikTok EBC no-fallback gate | **Code committed on PR #9 branch** (`3dd3d9e1a56631c3563fb9eec57182aab72b00c1`); Windows x64 build and runtime verification pending |
 | YouTube Vertical and Instagram with EBC in the same paired test session | **Not yet evidenced by the two uploaded logs** |
 | DShow real-camera 4K MJPEG recording, MOV/audio integrity | **Not yet runtime-validated** |
 | Long-duration soak, ten-cycle stop/restart, failure injection | **Pending** |
 
 CI formatting, Linux and macOS jobs are skipped by the current Windows-only fork workflows. Do not claim cross-platform support based on these runs.
+
+## 9. Current shutdown/no-fallback candidates
+
+- **Vertical Canvas:** PR #9 branch `fix/canvas-tiktok-shutdown-final-20261128`, head `3dd3d9e1a56631c3563fb9eec57182aab72b00c1`. This contains the canvas/output lifetime fixes and the strict EBC Portrait rule: exact 1080×1920 only, with no 360×640 or independent encoder fallback. Individual start blocks the EBC-dependent output; Start All skips only that output and continues with unrelated enabled destinations. Windows x64 CI and paired runtime validation for this head are still pending.
+- **Aitum Multistream:** candidate branch `fix/ebc-group-canvas-lease-lifecycle-20261128`, head `3ded551e3b3fbb2585cdcc3d47db1d0d55806e2d`. Windows x64 build/package succeeded in [Actions #46173256606](https://github.com/westkerberos/obs-aitum-multistream/actions/runs/46173256606); artifact `aitum-multistream-1.0.10-windows-x64-bbb802675`, SHA-256 `2d87b264efbb2398125cbb7ae06dc772fdb2e7c5da8a3da796f459f20d49733e`. Paired runtime and repeated OBS shutdown tests remain pending.
+
+These two candidates are not yet a validated paired release. Do not copy them over the production OBS installation until the Vertical Canvas Windows build succeeds and the paired runtime matrix passes.
 
 ## 9. Release and provenance gates
 
