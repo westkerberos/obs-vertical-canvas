@@ -45,24 +45,22 @@ Mobile screen capture, Streamlabs and Custom RTMP do not use this paired-feed mo
 
 ### Automatic encoder reuse
 
-The default option reuses existing OBS encoders instead of defining a second set of video/audio settings:
+The default automatic option reuses existing OBS encoders instead of defining a second set of video/audio settings. These source assignments are fixed for the current WEST profile:
 
 | TikTok feed | Encoder source | Required state |
 |---|---|---|
-| Portrait | Video/audio encoders already assigned to the Vertical Canvas TikTok output | Vertical output must have its video encoder attached. For Twitch EBC reuse, start Twitch first and wait for the 1080×1920 portrait track |
-| Landscape | Video encoder and audio encoder 0 from OBS's primary Main Canvas streaming output | Start a horizontal Main Canvas stream first |
+| Portrait | Exact-resolution portrait video encoder negotiated by Twitch EBC and assigned to the Vertical Canvas TikTok output; current required track is **1080×1920** | Start Twitch EBC first and wait for the exact 1080×1920 track. A 360×640 track is not an acceptable substitute |
+| Landscape | Video encoder and audio encoder 0 from **YouTube Horizontal / OBS Main Canvas** | Start the YouTube horizontal Main Canvas stream first. In this profile it reuses the same 2560×1440 HEVC/H.265 25 Mbps encoder; it never takes a Twitch EBC encoder |
 
 These prerequisites are independent and belong to different output paths. **In the current WEST Gaming profile, TikTok Portrait uses the portrait encoder supplied by Twitch EBC** (when EBC reuse is selected); **TikTok Landscape reuses the active Main Canvas horizontal output, which is YouTube Horizontal in this profile**. The 2560×1440 HEVC/H.265 encoder at 25 Mbps on that Main Canvas route is YouTube's encoder, not Twitch's. Twitch EBC is a separate Multistream-managed output with its own negotiated encoder group and RTMP connection. Do not infer encoder ownership from H.264/HEVC or bitrate; verify the output and encoder identity in the log.
 
 Twitch EBC being active does not satisfy the Main Canvas requirement. YouTube horizontal/Main Canvas being active does not create Twitch EBC's portrait track.
 
-### Pre-flight warnings
+### Mandatory pre-flight rules
 
-Vertical Canvas now checks these conditions before starting:
-- **Twitch EBC missing:** if a destination is configured to reuse EBC but no active portrait track is found, the dialog recommends starting Twitch first. The user can cancel or explicitly continue with an independent vertical encoder; continuing may add NVENC load.
-- **Main Canvas missing:** if TikTok automatic Dual LIVE cannot obtain the horizontal Main Canvas output, OBS shows a specific warning explaining that a horizontal stream must be started first.
-
-The EBC pre-flight also runs for Start All. The default choice is the safe/cancel path rather than silently creating an extra encoder.
+- **Twitch EBC Portrait track missing:** the TikTok Portrait output must not start. There is no resolution downgrade to 360×640 and no automatic independent NVENC fallback. The current profile requires the exact 1080×1920 portrait track. Individual start is rejected; Start All skips only that EBC-dependent destination and continues with unrelated enabled outputs.
+- **YouTube Main Canvas missing:** TikTok Dual LIVE is blocked with a clear OBS-level warning. Twitch EBC is not a substitute for YouTube Horizontal.
+- These rules apply whether TikTok is started individually or through Start All. An independent/manual layout is available only when the user deliberately selects the advanced manual override; it is never offered automatically to compensate for a missing EBC track.
 
 ### Advanced manual override
 
@@ -70,9 +68,11 @@ Turn off the automatic reuse option to configure independent portrait/landscape 
 
 ### Failure and stop behaviour
 
-Portrait and Landscape use separate RTMP output transports. A landscape transport failure is logged and can be retried by OBS; it no longer forcibly ends the portrait output. This avoids turning a secondary-feed failure into a full TikTok LIVE teardown. It also means a session can temporarily be **portrait-only** while Landscape is reconnecting or stopped. Confirm both feeds in TikTok; an active OBS portrait output alone does not prove Landscape is delivering.
+Portrait and Landscape use separate RTMP output transports within the same TikTok LIVE session. A Landscape-only transport failure is logged and can be retried by OBS; it must not force-stop Portrait. If the primary Portrait session itself ends, cleanup may stop the paired TikTok Landscape output, but must not stop Twitch EBC, YouTube Horizontal, Instagram or any unrelated destination. A deliberate user stop of TikTok tears down only the TikTok session and its two feeds.
 
-A deliberate user stop of the TikTok destination still tears down the managed LIVE session and its feeds. Check the OBS log for the specific RTMP send/connect error before changing codec, bitrate or ingest settings.
+**Fault isolation is mandatory:** a platform policy rejection, TikTok status response, RTMP disconnect or output-stop callback must not close OBS or stop unrelated platform outputs. During OBS exit, callbacks are disconnected, asynchronous stops are awaited, and shared output/encoder/canvas references are retained if OBS has not confirmed them inactive. The goal is no WEST-plugin-induced crash on an external platform stop or on normal OBS shutdown; it is not a claim that OBS is immune to unrelated core, driver or third-party faults.
+
+Check the OBS log for the specific RTMP send/connect error before changing codec, bitrate or ingest settings.
 
 ## What this integration does not do
 
