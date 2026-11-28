@@ -78,24 +78,6 @@ static bool IsTwitchEbcVerticalEncoderSelected(obs_data_t *settings)
 	return selected_encoder && strcmp(selected_encoder, TWITCH_EBC_VERTICAL_ENCODER) == 0;
 }
 
-static bool ConfirmIndependentVerticalEncoderFallback(QWidget *parent)
-{
-	QMessageBox prompt(
-		QMessageBox::Warning,
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Title")),
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Message")),
-		QMessageBox::NoButton, parent);
-	auto *continue_button = prompt.addButton(
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Continue")),
-		QMessageBox::AcceptRole);
-	auto *start_twitch_button = prompt.addButton(
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.StartTwitchFirst")),
-		QMessageBox::RejectRole);
-	prompt.setDefaultButton(start_twitch_button);
-	prompt.exec();
-	return prompt.clickedButton() == continue_button;
-}
-
 inline std::list<CanvasDock *> canvas_docks;
 
 // Retain OBS objects process-wide if asynchronous shutdown exceeds its deadline.
@@ -6423,7 +6405,7 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder(bool allow_ebc_encoder_reuse)
 		}
 
 		blog(LOG_WARNING,
-		     "[Aitum Vertical] Exact-resolution Twitch EBC encoder unavailable for canvas '%s' (%ux%u): outputs=%zu inspected=%zu matching=%zu. The caller must ask before using an independent vertical encoder.",
+		     "[Aitum Vertical] Exact-resolution Twitch EBC encoder unavailable for canvas '%s' (%ux%u): outputs=%zu inspected=%zu matching=%zu. The caller must skip this output; no lower-resolution or independent-encoder fallback is permitted.",
 		     ebc_search.canvas_name ? ebc_search.canvas_name : "(unnamed)",
 		     ebc_search.canvas_width, ebc_search.canvas_height,
 		     ebc_search.matching_outputs, ebc_search.inspected_encoders, ebc_search.matching_encoders);
@@ -6765,30 +6747,20 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			}
 			reused_twitch_ebc_encoder = true;
 		} else {
-			// The user explicitly selected Twitch EBC. Do not silently add another
-			// vertical encoder when Twitch has not finished creating its EBC tracks.
-			auto *main_window = static_cast<QWidget *>(obs_frontend_get_main_window());
-			if (!ConfirmIndependentVerticalEncoderFallback(main_window ? main_window : this)) {
-				blog(LOG_INFO,
-				     "[Vertical Canvas] Cancelled '%s' start because the selected Twitch EBC vertical encoder is unavailable",
-				     it->name.c_str());
-				if (started_video)
-					DestroyVideo();
-				return;
-			}
-			blog(LOG_WARNING,
-			     "[Vertical Canvas] User chose to continue '%s' with the independent vertical encoder because Twitch EBC is unavailable",
+			blog(LOG_ERROR,
+			     "[Vertical Canvas] Refusing to start '%s': the exact-resolution Twitch EBC portrait encoder is unavailable. No lower-resolution or independent-encoder fallback will be used.",
 			     it->name.c_str());
+			if (started_video)
+				DestroyVideo();
+			it->stopping = true;
+			return;
 		}
 	}
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 		if (!reused_twitch_ebc_encoder) {
-			if (IsTwitchEbcVerticalEncoderSelected(it->settings) || !venc_name || venc_name[0] == '\0') {
-				if (IsTwitchEbcVerticalEncoderSelected(it->settings))
-					blog(LOG_WARNING, "[Vertical Canvas] Twitch EBC was selected for '%s' but is unavailable; using the independent vertical encoder.",
-					     it->name.c_str());
+			if (!venc_name || venc_name[0] == '\0') {
 				auto old_enc = obs_output_get_video_encoder(it->output);
 				auto new_enc = GetStreamVideoEncoder();
 				if (old_enc != new_enc)
@@ -7240,28 +7212,6 @@ void CanvasDock::StartStream()
 	obs_encoder_t *audio_encoder = nullptr;
 	const bool started_video = StartVideo();
 
-	bool requires_twitch_ebc = false;
-	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (it->enabled && IsTwitchEbcVerticalEncoderSelected(it->settings)) {
-			requires_twitch_ebc = true;
-			break;
-		}
-	}
-	if (requires_twitch_ebc) {
-		auto ebc_encoder = GetStreamVideoEncoder(true);
-		if (ebc_encoder) {
-			obs_encoder_release(ebc_encoder);
-		} else {
-			auto *main_window = static_cast<QWidget *>(obs_frontend_get_main_window());
-			if (!ConfirmIndependentVerticalEncoderFallback(main_window ? main_window : this)) {
-				blog(LOG_INFO, "[Vertical Canvas] Cancelled Start All because the selected Twitch EBC vertical encoder is unavailable");
-				if (started_video)
-					DestroyVideo();
-				return;
-			}
-			blog(LOG_WARNING, "[Vertical Canvas] User chose to start selected vertical outputs with independent encoders because Twitch EBC is unavailable");
-		}
-	}
 	auto try_set_twitch_ebc_encoder_for_output = [this](obs_output_t *output, obs_data_t *settings) {
 		if (!IsTwitchEbcVerticalEncoderSelected(settings))
 			return false;
@@ -7279,8 +7229,8 @@ void CanvasDock::StartStream()
 		return true;
 	};
 	auto set_video_encoder_for_output = [this, &video_encoder](obs_output_t *output) {
-		// All ordinary vertical destinations share one fallback encoder when
-		// Twitch EBC is not available or the destination opted out.
+		// Ordinary vertical destinations that explicitly use an independent
+		// encoder share one vertical encoder.
 		if (!video_encoder)
 			video_encoder = GetStreamVideoEncoder();
 		if (video_encoder) {
@@ -7289,6 +7239,7 @@ void CanvasDock::StartStream()
 				obs_output_set_video_encoder(output, video_encoder);
 		}
 	};
+	std::vector<std::string> unavailable_ebc_outputs;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (!it->enabled) {
 			continue;
@@ -7304,16 +7255,20 @@ void CanvasDock::StartStream()
 		obs_data_release(s);
 
 		CreateStreamOutput(it);
+		const bool requires_twitch_ebc_encoder = IsTwitchEbcVerticalEncoderSelected(it->settings);
+		const bool reused_twitch_ebc_encoder =
+			try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
+		if (requires_twitch_ebc_encoder && !reused_twitch_ebc_encoder) {
+			unavailable_ebc_outputs.push_back(it->name);
+			blog(LOG_ERROR,
+			     "[Vertical Canvas] Skipping '%s': the exact-resolution Twitch EBC portrait encoder is unavailable. No lower-resolution or independent-encoder fallback will be used.",
+			     it->name.c_str());
+			continue;
+		}
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
-			const bool reused_twitch_ebc_encoder =
-				try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
-			if (!reused_twitch_ebc_encoder &&
-			    (IsTwitchEbcVerticalEncoderSelected(it->settings) || !venc_name || venc_name[0] == '\0')) {
-				if (IsTwitchEbcVerticalEncoderSelected(it->settings))
-					blog(LOG_WARNING, "[Vertical Canvas] Twitch EBC was selected for '%s' but is unavailable; using the independent vertical encoder.",
-					     it->name.c_str());
+			if (!reused_twitch_ebc_encoder && (!venc_name || venc_name[0] == '\0')) {
 				set_video_encoder_for_output(it->output);
 			} else if (!reused_twitch_ebc_encoder) {
 				obs_data_t *ves_apply = nullptr;
@@ -7395,7 +7350,7 @@ void CanvasDock::StartStream()
 			}
 		} else {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
-			if (!try_set_twitch_ebc_encoder_for_output(it->output, it->settings))
+			if (!reused_twitch_ebc_encoder)
 				set_video_encoder_for_output(it->output);
 			if (!audio_encoder)
 				audio_encoder = GetStreamAudioEncoder();
@@ -7418,6 +7373,17 @@ void CanvasDock::StartStream()
 	bool success = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (!it->enabled) {
+			continue;
+		}
+		bool ebc_unavailable = false;
+		for (const auto &name : unavailable_ebc_outputs) {
+			if (name == it->name) {
+				ebc_unavailable = true;
+				break;
+			}
+		}
+		if (ebc_unavailable) {
+			it->stopping = true;
 			continue;
 		}
 		it->stopping = false;
