@@ -74,6 +74,20 @@ Portrait and Landscape use separate RTMP output transports within the same TikTo
 
 Check the OBS log for the specific RTMP send/connect error before changing codec, bitrate or ingest settings.
 
+### Reconnect guard and manual retry
+
+This branch adds monitoring of the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three reconnect events within one 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. The startup handoff is also covered: Landscape starts during preparation, before Portrait, and an actual OBS stop signal during that interval is detected when Portrait becomes active. An inactive output alone is not treated as a failure while its initial asynchronous connection is pending.
+
+When this happens:
+- Portrait remains live; the dock status reports that Landscape failed.
+- The stream menu exposes **Retry TikTok Landscape** once OBS has finished stopping the failed transport. If the menu was already open while it was stopping, close and reopen it.
+- Manual retry reuses the exact Landscape RTMP server and key TikTok supplied for the current LIVE session. It does not switch hosts, reuse credentials from a previous session, or replace the configured Main Canvas encoder.
+- An OBS retry-start result is not proof that TikTok is receiving the feed. Confirm Portrait and Landscape in TikTok.
+
+The current implementation consumes one Landscape RTMP URL from TikTok's `multi_stream_url` object. It does not automatically fail over to another host because a second supported endpoint for the same current-session Landscape key has not been validated. Startup diagnostics enumerate RTMP URL candidate field paths and hostnames from TikTok's `stream_url` and `multi_stream_url` objects; URL paths and stream keys are intentionally omitted. This is evidence gathering only and does not activate an alternate URL.
+
+The automatic Main Canvas HEVC/H.265 encoder reuse is preserved. No encoder settings, resolution, bitrate, GOP/keyframe interval, audio encoder or Portrait EBC configuration are changed.
+
 ## What this integration does not do
 
 - It does not replace OBS's global Main Canvas streaming service.
@@ -86,7 +100,7 @@ Check the OBS log for the specific RTMP send/connect error before changing codec
 
 The 27 November 13:01 OBS 33.0.3 log used Multistream 1.0.10 and Vertical Canvas 1.6.7. Twitch EBC started first; the 1080×1920 encoder was found/reused; YouTube horizontal/Main Canvas started; TikTok Portrait and Landscape then connected and stayed active until manual stop with no TikTok RTMP send errors in that session.
 
-Vertical Canvas 1.6.8 and the paired Multistream 1.0.10 branch have since passed Windows x64 compile/package CI. The exact 1.6.8 pair still needs an OBS runtime regression test, including the optional Safe Areas checkbox, all connection methods, Dual LIVE failure/reconnect and a longer soak. CI success alone is not runtime proof.
+Vertical Canvas 1.6.8 and the paired Multistream 1.0.10 branch have since passed Windows x64 compile/package CI. The exact 1.6.8 pair still needs an OBS runtime regression test, including the optional Safe Areas checkbox, all connection methods, Dual LIVE failure/reconnect and a longer soak. CI success alone is not runtime proof. The additional reconnect-guard, manual-retry and RTMP candidate-diagnostic changes in this branch have not yet passed Windows x64 CI or OBS runtime validation; they are not part of an already-installed 1.6.8 DLL. Do not replace the production DLL until both checks pass.
 
 ## Troubleshooting checklist
 
