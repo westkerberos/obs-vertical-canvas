@@ -409,26 +409,19 @@ struct TikTokOutputSession::DualFeedState {
                     return false;
             }
 
-            auto oldVideo = obs_output_get_video_encoder(primaryOutput);
+            // obs_output_get_*_encoder() returns borrowed pointers. The setters
+            // release the output's previous encoder reference themselves.
             obs_output_set_video_encoder(primaryOutput, portraitVideo);
-            if (oldVideo)
-                obs_encoder_release(oldVideo);
-            auto oldAudio = obs_output_get_audio_encoder(primaryOutput, 0);
             obs_output_set_audio_encoder(primaryOutput, portraitAudio, 0);
-            if (oldAudio)
-                obs_encoder_release(oldAudio);
         }
 
         // Diagnostic-only snapshot of the exact encoders assigned to each TikTok feed.
-        // This logs encoder metadata and pointer identity, never stream keys or credentials.
+        // OBS output encoder getters return borrowed pointers; read them synchronously
+        // while primaryOutput remains alive and never release them.
         auto portraitVideoForLog = obs_output_get_video_encoder(primaryOutput);
         auto portraitAudioForLog = obs_output_get_audio_encoder(primaryOutput, 0);
         LogTikTokEncoder("portrait", "video", portraitVideoForLog);
         LogTikTokEncoder("portrait", "audio", portraitAudioForLog);
-        if (portraitVideoForLog)
-            obs_encoder_release(portraitVideoForLog);
-        if (portraitAudioForLog)
-            obs_encoder_release(portraitAudioForLog);
         LogTikTokEncoder("landscape", "video", landscapeVideo);
         LogTikTokEncoder("landscape", "audio", landscapeAudio);
         const char *portraitOutputName = obs_output_get_name(primaryOutput);
