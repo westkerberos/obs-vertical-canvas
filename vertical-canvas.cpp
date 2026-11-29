@@ -21,6 +21,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QPointer>
 #include <QTimer>
 #include <QToolBar>
 #include <QWidgetAction>
@@ -1493,7 +1494,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 
 	replayStatusResetTimer.setInterval(4000);
 	replayStatusResetTimer.setSingleShot(true);
-	connect(&replayStatusResetTimer, &QTimer::timeout, [this] { statusLabel->setText(""); });
+	connect(&replayStatusResetTimer, &QTimer::timeout, [this] {
+		statusLabel->setText(streamStatusMessage);
+		statusLabel->setToolTip(streamStatusMessage);
+	});
 
 	configButton = new QPushButton(this);
 	configButton->setMinimumHeight(30);
@@ -6717,6 +6721,35 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 		auto output = it->output;
 		if (active) {
 			connect(a, &QAction::triggered, [output] { obs_output_stop(output); });
+			if (it->tiktokSession && it->tiktokSession->LandscapeFailed()) {
+				const bool retryAvailable = it->tiktokSession->LandscapeRetryAvailable();
+				auto retry = menu->addAction(QStringLiteral("Retry TikTok Landscape (same session endpoint)"));
+				retry->setEnabled(retryAvailable);
+				retry->setToolTip(retryAvailable
+					? QStringLiteral("Retries Landscape with the exact server and key TikTok assigned to this LIVE session.")
+					: QStringLiteral("Landscape is stopping after repeated connection failures. Reopen this menu once it has stopped."));
+				if (retryAvailable) {
+					connect(retry, &QAction::triggered, [this, output] {
+						for (auto candidate = streamOutputs.begin(); candidate != streamOutputs.end(); ++candidate) {
+							if (candidate->output != output || !candidate->tiktokSession)
+								continue;
+							QString error;
+							if (!candidate->tiktokSession->RetryLandscape(&error)) {
+								QMessageBox::warning(this, QStringLiteral("TikTok Landscape retry failed"),
+									error.isEmpty() ? QStringLiteral("OBS could not restart the Landscape transport.") : error);
+							} else {
+								streamStatusMessage = QStringLiteral("TikTok Landscape retry requested");
+								statusLabel->setText(streamStatusMessage);
+								statusLabel->setToolTip(QStringLiteral(
+									"Landscape is retrying with the server and key assigned by TikTok to this current LIVE session."));
+								replayStatusResetTimer.stop();
+							}
+							UpdateMulti();
+							return;
+						}
+					});
+				}
+			}
 		} else {
 			connect(a, &QAction::triggered, [this, it] { StartStreamOutput(it); });
 		}
@@ -7097,12 +7130,17 @@ bool CanvasDock::PrepareTikTokOutput(std::vector<StreamServer>::iterator it)
 
 	auto session = std::make_shared<TikTokOutputSession>();
 	try {
+		QPointer<CanvasDock> dock(this);
+		auto *output = it->output;
 		const bool ready = session->Start(config, it->output, [this, it](const QJsonObject &devices) {
 			if (it->settings) {
 				const QByteArray json = QJsonDocument(devices).toJson(QJsonDocument::Compact);
 				obs_data_set_string(it->settings, "tiktok_device_profiles", json.constData());
 				save_canvas();
 			}
+		}, [dock, output](const QString &message) {
+			if (dock)
+				dock->OnTikTokLandscapeFailure(output, message);
 		});
 		if (!ready) {
 			it->runtime_error = session->Error().toUtf8().constData();
@@ -8469,7 +8507,35 @@ void CanvasDock::OnStreamStart()
 	streamButton->setIcon(streamActiveIcon);
 	streamButton->setText("00:00");
 	streamButton->setChecked(true);
+	streamStatusMessage.clear();
+	statusLabel->setText("");
+	statusLabel->setToolTip("");
+	UpdateMulti();
 	CheckReplayBuffer(true);
+}
+
+void CanvasDock::OnTikTokLandscapeFailure(obs_output_t *output, const QString &message)
+{
+	if (!output)
+		return;
+
+	bool matched = false;
+	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
+		if (it->output != output)
+			continue;
+		it->runtime_error = message.toUtf8().constData();
+		matched = true;
+		break;
+	}
+	if (!matched)
+		return;
+
+	streamStatusMessage = QStringLiteral("TikTok Landscape failed — Portrait remains live");
+	statusLabel->setText(streamStatusMessage);
+	statusLabel->setToolTip(message);
+	replayStatusResetTimer.stop();
+	blog(LOG_ERROR, "[Vertical Canvas] %s", message.toUtf8().constData());
+	UpdateMulti();
 }
 
 #ifndef OBS_OUTPUT_HDR_DISABLED
@@ -8515,7 +8581,11 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 		streamButton->setIcon(streamInactiveIcon);
 		streamButton->setText("");
 		streamButton->setChecked(false);
+		streamStatusMessage.clear();
+		statusLabel->setText("");
+		statusLabel->setToolTip("");
 	}
+	UpdateMulti();
 	const char *errorDescription = "";
 
 	bool use_last_error = false;
@@ -9627,26 +9697,25 @@ void CanvasDock::UpdateMulti()
 {
 	int enabled_count = 0;
 	int active_count = 0;
+	bool landscape_failed = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); it++) {
 		if (obs_output_active(it->output)) {
 			active_count++;
+			if (it->tiktokSession && it->tiktokSession->LandscapeFailed())
+				landscape_failed = true;
 		}
 		if (it->enabled) {
 			enabled_count++;
 		}
 	}
-	if (enabled_count > 1 && !multi_rtmp) {
-		streamButtonMulti->setVisible(true);
-		multi_rtmp = true;
-		streamButton->setChecked(active_count > 0);
-		streamButton->setStyleSheet(QString::fromUtf8(
-			"QPushButton:checked{background: rgb(0,210,153);} QPushButton{border-top-right-radius: 0; border-bottom-right-radius: 0;}"));
-	} else if (enabled_count <= 1 && multi_rtmp) {
-		streamButtonMulti->setVisible(false);
-		multi_rtmp = false;
-		streamButton->setChecked(active_count > 0);
-		streamButton->setStyleSheet(QString::fromUtf8("QPushButton:checked{background: rgb(0,210,153);}"));
-	}
+	multi_rtmp = enabled_count > 1;
+	const bool showMenu = multi_rtmp || landscape_failed;
+	streamButtonMulti->setVisible(showMenu);
+	streamButton->setChecked(active_count > 0);
+	streamButton->setStyleSheet(QString::fromUtf8(
+		showMenu
+			? "QPushButton:checked{background: rgb(0,210,153);} QPushButton{border-top-right-radius: 0; border-bottom-right-radius: 0;}"
+			: "QPushButton:checked{background: rgb(0,210,153);}"));
 }
 
 void CanvasDock::DisableStreamSettings()
