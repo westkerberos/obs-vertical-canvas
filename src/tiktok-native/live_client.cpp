@@ -15,6 +15,7 @@
 #include "qr_login.hpp"
 #include "tiktok_studio_qr.hpp"
 #include <curl/curl.h>
+#include <obs-module.h>
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
