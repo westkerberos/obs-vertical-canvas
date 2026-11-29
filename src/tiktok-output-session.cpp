@@ -4,6 +4,7 @@
 #include "tiktok-native/request_cancellation.hpp"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -142,6 +143,15 @@ static QString TikTokEndpointHost(const std::string &server)
     const QUrl url(QString::fromStdString(server));
     const QString host = url.host();
     return host.isEmpty() ? QStringLiteral("<unparsed>") : host;
+}
+
+static QString TikTokKeyFingerprint(const std::string &key)
+{
+    if (key.empty())
+        return QStringLiteral("missing");
+    const QByteArray digest = QCryptographicHash::hash(
+        QByteArray::fromStdString(key), QCryptographicHash::Sha256).toHex().left(12);
+    return QString::fromLatin1(digest);
 }
 
 static void LogTikTokEncoder(const char *feed, const char *kind, obs_encoder_t *encoder)
@@ -373,6 +383,18 @@ struct TikTokOutputSession::DualFeedState {
             auto mainAudio = obs_output_get_audio_encoder(mainOutput, 0);
             landscapeVideo = mainVideo ? obs_encoder_get_ref(mainVideo) : nullptr;
             landscapeAudio = mainAudio ? obs_encoder_get_ref(mainAudio) : nullptr;
+            const char *mainOutputName = obs_output_get_name(mainOutput);
+            const char *mainOutputId = obs_output_get_id(mainOutput);
+            const char *mainVideoName = mainVideo ? obs_encoder_get_name(mainVideo) : nullptr;
+            const char *mainVideoCodec = mainVideo ? obs_encoder_get_codec(mainVideo) : nullptr;
+            const char *mainAudioName = mainAudio ? obs_encoder_get_name(mainAudio) : nullptr;
+            blog(LOG_INFO,
+                "[Vertical Canvas] TikTok Landscape source binding: output='%s' id='%s' active=%s video_encoder='%s' codec='%s' size=%ux%u audio_encoder='%s' video_ptr=%p audio_ptr=%p",
+                mainOutputName ? mainOutputName : "(unknown)", mainOutputId ? mainOutputId : "(unknown)",
+                obs_output_active(mainOutput) ? "true" : "false",
+                mainVideoName ? mainVideoName : "(missing)", mainVideoCodec ? mainVideoCodec : "(unknown)",
+                mainVideo ? obs_encoder_get_width(mainVideo) : 0, mainVideo ? obs_encoder_get_height(mainVideo) : 0,
+                mainAudioName ? mainAudioName : "(missing)", static_cast<void *>(mainVideo), static_cast<void *>(mainAudio));
             obs_output_release(mainOutput);
             if (!landscapeVideo || !landscapeAudio) {
                 *error = "OBS Main Canvas does not have both video and audio encoders assigned. Start the horizontal stream first, then retry TikTok Dual LIVE.";
@@ -467,6 +489,16 @@ struct TikTokOutputSession::DualFeedState {
         obs_data_set_string(settings, "key", key.c_str());
         obs_data_set_string(settings, "bearer_token", key.c_str());
         obs_service_update(landscapeService, settings);
+        const QString endpointHost = TikTokEndpointHost(server);
+        const QByteArray endpointHostUtf8 = endpointHost.toUtf8();
+        const QByteArray keyFingerprint = TikTokKeyFingerprint(key).toUtf8();
+        blog(LOG_INFO,
+            "[Vertical Canvas] TikTok landscape start request: host='%s' key_sha256_12='%s' video_codec='%s' size=%ux%u audio_codec='%s'",
+            endpointHostUtf8.constData(), keyFingerprint.constData(),
+            landscapeVideo && obs_encoder_get_codec(landscapeVideo) ? obs_encoder_get_codec(landscapeVideo) : "(unknown)",
+            landscapeVideo ? obs_encoder_get_width(landscapeVideo) : 0,
+            landscapeVideo ? obs_encoder_get_height(landscapeVideo) : 0,
+            landscapeAudio && obs_encoder_get_codec(landscapeAudio) ? obs_encoder_get_codec(landscapeAudio) : "(unknown)");
         const bool started = obs_output_start(landscapeOutput);
         const char *last = obs_output_get_last_error(landscapeOutput);
         blog(started ? LOG_INFO : LOG_ERROR,
@@ -600,21 +632,24 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
         const std::string landscapeApiServer = liveStudio_->Server(true);
         const std::string landscapeKey = liveStudio_->Key(true);
 
-        // Controlled A/B test against the known-working 1.6.7 route: keep the
-        // dedicated Landscape key, but send it to the Portrait ingest host.
-        // The API-provided Landscape host is retained in diagnostics so this
-        // can be reverted immediately if host selection is not the cause.
-        const std::string landscapeServer = server_;
+        // Keep TikTok's server/key pairs exactly as returned by its LIVE API.
+        // Do not route one feed's distinct key to the other feed's ingest host.
+        const std::string landscapeServer = landscapeApiServer;
         const QString portraitHost = TikTokEndpointHost(server_);
         const QString landscapeApiHost = TikTokEndpointHost(landscapeApiServer);
         const QString landscapeSelectedHost = TikTokEndpointHost(landscapeServer);
         const QByteArray portraitHostUtf8 = portraitHost.toUtf8();
         const QByteArray landscapeApiHostUtf8 = landscapeApiHost.toUtf8();
         const QByteArray landscapeSelectedHostUtf8 = landscapeSelectedHost.toUtf8();
+        const QByteArray portraitKeyFingerprint = TikTokKeyFingerprint(key_).toUtf8();
+        const QByteArray landscapeKeyFingerprint = TikTokKeyFingerprint(landscapeKey).toUtf8();
+        const bool hostsMatch = portraitHost == landscapeSelectedHost;
+        const bool keysMatch = key_ == landscapeKey;
         blog(LOG_INFO,
-            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_api_host='%s' landscape_selected_host='%s' portrait_key=%s landscape_key=%s",
+            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_api_host='%s' landscape_selected_host='%s' hosts_match=%s portrait_key_sha256_12='%s' landscape_key_sha256_12='%s' keys_match=%s",
             portraitHostUtf8.constData(), landscapeApiHostUtf8.constData(), landscapeSelectedHostUtf8.constData(),
-            key_.empty() ? "missing" : "present", landscapeKey.empty() ? "missing" : "present");
+            hostsMatch ? "true" : "false", portraitKeyFingerprint.constData(),
+            landscapeKeyFingerprint.constData(), keysMatch ? "true" : "false");
         if (server_.empty() || key_.empty() || landscapeApiServer.empty() || landscapeKey.empty() ||
             !dual_->StartLandscape(landscapeServer, landscapeKey, &layoutError)) {
             error_ = !layoutError.isEmpty() ? layoutError : QString("TikTok did not return both RTMP feed endpoints.");
