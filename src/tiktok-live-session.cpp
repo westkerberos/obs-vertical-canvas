@@ -93,9 +93,8 @@ struct TikTokLiveSession::State {
         std::unique_ptr<SignedSeiSession> metadata;
         obs_output_t* output;
         std::atomic_bool firstPacketLogged{false};
-        std::atomic_bool firstVideoLogged{false};
-        std::atomic<uint64_t> videoPackets{0}, videoBytes{0}, audioPackets{0}, audioBytes{0};
-        std::atomic<uint64_t> signedPackets{0}, noSeiPackets{0}, signingErrors{0};
+        std::atomic<std::uint64_t> videoPackets{0}, videoBytes{0}, audioPackets{0}, audioBytes{0};
+        std::atomic<std::uint64_t> signedPackets{0}, noSeiPackets{0}, signingErrors{0};
         std::atomic<qint64> firstPacketAtMs{0}, lastPacketAtMs{0}, lastDtsUsec{0};
         std::atomic<qint64> nextProgressLogMs{0};
         bool stopSignalConnected = false;
@@ -184,8 +183,8 @@ struct TikTokLiveSession::State {
         state.sending = true;
 
         if (packet->type == OBS_ENCODER_AUDIO) {
-            const uint64_t count = feed.audioPackets.fetch_add(1, std::memory_order_relaxed) + 1;
-            feed.audioBytes.fetch_add(static_cast<uint64_t>(packet->size), std::memory_order_relaxed);
+            const std::uint64_t count = feed.audioPackets.fetch_add(1, std::memory_order_relaxed) + 1;
+            feed.audioBytes.fetch_add(static_cast<std::uint64_t>(packet->size), std::memory_order_relaxed);
             if (count == 1) {
                 blog(LOG_INFO,
                     "[Vertical Canvas] TikTok first audio packet: output='%s' track=%d bytes=%zu dts_usec=%lld",
@@ -193,8 +192,8 @@ struct TikTokLiveSession::State {
                     static_cast<int>(packet->track_idx), static_cast<size_t>(packet->size), static_cast<long long>(packet->dts_usec));
             }
         } else if (packet->type == OBS_ENCODER_VIDEO && packet->track_idx == 0) {
-            const uint64_t count = feed.videoPackets.fetch_add(1, std::memory_order_relaxed) + 1;
-            feed.videoBytes.fetch_add(static_cast<uint64_t>(packet->size), std::memory_order_relaxed);
+            const std::uint64_t count = feed.videoPackets.fetch_add(1, std::memory_order_relaxed) + 1;
+            feed.videoBytes.fetch_add(static_cast<std::uint64_t>(packet->size), std::memory_order_relaxed);
             if (count == 1) {
                 blog(LOG_INFO,
                     "[Vertical Canvas] TikTok first video packet: output='%s' codec='%s' size=%ux%u bytes=%zu keyframe=%s dts_usec=%lld encoder=%p",
