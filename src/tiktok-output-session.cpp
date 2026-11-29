@@ -439,6 +439,26 @@ struct TikTokOutputSession::DualFeedState {
         blog(LOG_WARNING,
              "[Vertical Canvas] TikTok landscape feed stopped (OBS code %d); keeping portrait feed active: %s",
              code, messageUtf8.constData());
+
+        // A transport can stop without a reconnect event (for example, after a
+        // terminal RTMP error). Surface that as a Landscape-only failure too.
+        // Defer all state/UI work off the OBS output callback thread.
+        QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, code, message] {
+            if (!state || state->stopping.load(std::memory_order_acquire) ||
+                state->landscapeFailed || !state->primaryOutput ||
+                !obs_output_active(state->primaryOutput))
+                return;
+
+            state->landscapeFailed = true;
+            const QByteArray detail = message.toUtf8();
+            if (state->landscapeOutput)
+                obs_output_set_last_error(state->landscapeOutput, detail.constData());
+            blog(LOG_ERROR,
+                "[Vertical Canvas] TikTok landscape entered a stopped state (OBS code %d); Portrait remains live and Landscape can be retried",
+                code);
+            if (state->landscapeFailureCallback)
+                state->landscapeFailureCallback(message);
+        }, Qt::QueuedConnection);
     }
 
     bool Create(const TikTokOutputConfig &config, obs_output_t *primary, QString *error)
