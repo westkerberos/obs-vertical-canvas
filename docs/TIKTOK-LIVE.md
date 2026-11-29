@@ -70,7 +70,7 @@ Turn off the automatic reuse option to configure independent portrait/landscape 
 
 Portrait and Landscape use separate RTMP output transports. A Landscape transport failure must not end the Portrait output or the managed TikTok LIVE session.
 
-Vertical Canvas now observes the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three rapid reconnect cycles inside the 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. This prevents OBS from looping indefinitely when a TCP connection is accepted and then reset immediately after media starts.
+This branch adds monitoring of the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three reconnect events within one 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. This is intended to prevent OBS from looping indefinitely when a TCP connection is accepted and then reset immediately after media starts.
 
 When this happens:
 - Portrait remains live; the dock status reports that Landscape failed.
@@ -94,7 +94,7 @@ A deliberate user stop of the TikTok destination still tears down the managed LI
 
 The 27 November 13:01 OBS 33.0.3 log used Multistream 1.0.10 and Vertical Canvas 1.6.7. Twitch EBC started first; the 1080×1920 encoder was found/reused; YouTube horizontal/Main Canvas started; TikTok Portrait and Landscape then connected and stayed active until manual stop with no TikTok RTMP send errors in that session.
 
-Vertical Canvas 1.6.8 and the paired Multistream 1.0.10 branch have since passed Windows x64 compile/package CI. The exact 1.6.8 pair still needs an OBS runtime regression test, including the optional Safe Areas checkbox, all connection methods, Dual LIVE failure/reconnect and a longer soak. CI success alone is not runtime proof.
+Vertical Canvas 1.6.8 and the paired Multistream 1.0.10 branch have since passed Windows x64 compile/package CI. The reconnect-guard/manual-retry changes in this branch are still pending Windows x64 CI and OBS runtime validation; they are not present in an already-installed 1.6.8 DLL. CI success alone is not runtime proof. The built test pair still needs a runtime regression test for Dual LIVE failure/reconnect and a longer soak.
 
 ## Troubleshooting checklist
 
