@@ -1,12 +1,17 @@
 # WEST Gaming OBS — next-chat handoff
 
 **Verified:** 27 November 2026  
+**User platform:** 64-bit Windows (x64) only — no other OS or architecture is in scope.  
 **Canonical status:** [WEST Gaming Streaming Stack](WEST-GAMING-STREAMING-STACK.md)  
 **Repeatable maintenance procedure:** [UPDATE-PROCEDURE.md](UPDATE-PROCEDURE.md)
 
 ## Copy/paste prompt for a new ChatGPT conversation
 
-> Continue maintaining my WEST Gaming OBS stack. Before changing code, read the WEST Gaming Streaming Stack source of truth and UPDATE-PROCEDURE in the WEST Vertical Canvas repository, plus the component-specific build/testing and licensing documents. Check my latest OBS log and the official upstream releases/tags for OBS, Aitum Vertical, Aitum Multistream, OBS DirectShow and DroidCam. Compare upstream changes against our merged WEST main branches. Preserve every existing custom feature and cross-plugin API. Never replace our WEST DLLs with official upstream binaries. Update both Aitum forks as a matched pair, update the OBS win-dshow patch against the exact OBS tag, build Windows x64, verify artifacts and hashes, update all documentation, and merge only after code review and CI. Distinguish compile success from runtime proof and report any tests still pending. Do not silently change encoder settings, output behavior, stream order, TikTok methods, camera capture or saved profiles.
+> Continue maintaining my WEST Gaming OBS stack. Before changing code, read the WEST Gaming Streaming Stack source of truth and UPDATE-PROCEDURE in the WEST Vertical Canvas repository, plus the component-specific build/testing and licensing documents. Check my latest OBS log and the official upstream releases/tags for OBS, Aitum Vertical, Aitum Multistream, OBS DirectShow and DroidCam. Compare upstream changes against our merged WEST main branches. Preserve every existing custom feature and cross-plugin API. Never replace our WEST DLLs with official upstream binaries. Update both Aitum forks as a matched pair, update the OBS win-dshow patch against the exact OBS tag, build only Windows x64 (never Win32/x86, ARM/ARM64, Linux or macOS), verify the Windows artifacts and hashes, update all documentation, and merge only after code review and CI. Distinguish compile success from runtime proof and report any tests still pending. Do not silently change encoder settings, output behavior, stream order, TikTok methods, camera capture or saved profiles.
+
+## Build-target rule
+
+The user operates **64-bit Windows (x64)**. Treat Windows x64 as the sole supported target for every build, package, runtime test and deliverable. Do not launch or spend time on Linux, macOS, Windows 32-bit, ARM or ARM64 builds. Reusable GitHub Actions workflows default to windowsOnly: true; manual dispatch must also pass windowsOnly: true. An auxiliary runner used for orchestration/metadata is not permission to build another platform.
 
 ## Current component inventory
 

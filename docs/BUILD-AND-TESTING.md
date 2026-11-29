@@ -3,6 +3,19 @@
 **Status date:** 28 November 2026  
 **Target:** OBS Studio 33.0.3 · Windows x64
 
+
+## Supported host and architecture — Windows x64 only
+
+The operator's machine runs **64-bit Windows (x64)**. This is the only supported build, package and runtime-test target for this WEST Gaming deployment.
+
+- Build the OBS plugins with the Windows x64 target (x64) on the Windows runner (windows-2025).
+- Produce and retain only windows-x64 plugin artifacts for this deployment.
+- Do **not** schedule or run Win32/x86, Windows ARM/ARM64, Linux (x86_64 or ARM), or macOS (Intel, Apple Silicon or universal) builds or runtime tests. They are outside scope and provide no value for the user's installation.
+- Reusable workflows must default to Windows-only and every manual/automatic caller must set windowsOnly: true. Do not opt into the non-Windows matrix.
+- A small Linux runner used only for CI orchestration/metadata is not a Linux build target; it must never compile or package a Linux plugin for this project.
+
+Any future build/test plan, release checklist or handoff must preserve this Windows x64-only rule. Do not spend CI time or troubleshooting effort on another operating system or architecture.
+
 ## Matched source branches
 
 - Vertical Canvas 1.6.8: [main](https://github.com/westkerberos/obs-vertical-canvas/tree/main)

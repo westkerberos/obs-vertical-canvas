@@ -91,6 +91,7 @@ struct TikTokLiveSession::State {
         State* owner;
         std::unique_ptr<SignedSeiSession> metadata;
         obs_output_t* output;
+        std::atomic_bool firstPacketLogged{false};
     };
     std::vector<std::unique_ptr<Feed>> feeds;
     QTimer monitor;
@@ -145,22 +146,44 @@ struct TikTokLiveSession::State {
         QString error;
         const auto original = QByteArray::fromRawData(reinterpret_cast<const char *>(packet->data),
             static_cast<qsizetype>(packet->size));
-        if (feed.metadata->transform_packet(strcmp(codec, "hevc") == 0 ? SignedVideoCodec::Hevc : SignedVideoCodec::H264,
-                original, packet->dts_usec / 1000, static_cast<int>(obs_encoder_get_width(packet->encoder)),
-                static_cast<int>(obs_encoder_get_height(packet->encoder)), QDateTime::currentMSecsSinceEpoch(), &replacement, &error)) {
-            const auto size = static_cast<size_t>(replacement.size());
-            // OBS stores a long reference count immediately before packet data.
-            // A new buffer isolates outputs that share the same encoder.
-            auto *references = static_cast<long *>(bmalloc(sizeof(long) + size));
-            *references = 1;
-            std::memcpy(references + 1, replacement.constData(), size);
-            encoder_packet changed = *packet;
-            changed.data = reinterpret_cast<uint8_t *>(references + 1);
-            changed.size = size;
-            obs_encoder_packet_release(packet);
-            *packet = changed;
+        const bool signedPacket = feed.metadata->transform_packet(
+            strcmp(codec, "hevc") == 0 ? SignedVideoCodec::Hevc : SignedVideoCodec::H264,
+            original, packet->dts_usec / 1000, static_cast<int>(obs_encoder_get_width(packet->encoder)),
+            static_cast<int>(obs_encoder_get_height(packet->encoder)), QDateTime::currentMSecsSinceEpoch(),
+            &replacement, &error);
+        if (signedPacket) {
+            // An empty replacement means this frame did not need SEI metadata;
+            // leave the original encoder packet untouched and continue streaming.
+            if (!replacement.isEmpty()) {
+                const auto size = static_cast<size_t>(replacement.size());
+                // OBS stores a long reference count immediately before packet data.
+                // A new buffer isolates outputs that share the same encoder.
+                auto *references = static_cast<long *>(bmalloc(sizeof(long) + size));
+                *references = 1;
+                std::memcpy(references + 1, replacement.constData(), size);
+                encoder_packet changed = *packet;
+                changed.data = reinterpret_cast<uint8_t *>(references + 1);
+                changed.size = size;
+                obs_encoder_packet_release(packet);
+                *packet = changed;
+
+                if (!feed.firstPacketLogged.exchange(true, std::memory_order_acq_rel)) {
+                    blog(LOG_INFO,
+                        "[Vertical Canvas] TikTok first signed packet: output='%s' codec='%s' size=%ux%u bytes=%zu",
+                        obs_output_get_name(feed.output) ? obs_output_get_name(feed.output) : "(unknown)",
+                        codec, obs_encoder_get_width(packet->encoder), obs_encoder_get_height(packet->encoder), size);
+                }
+            }
+        } else if (!error.isEmpty()) {
+            // false + empty error is the normal no-op result when this frame
+            // has no scheduled SEI payload. Only a real diagnostic is fatal.
+            const QByteArray detail = error.toUtf8();
+            blog(LOG_ERROR,
+                "[Vertical Canvas] TikTok packet signing failed: output='%s' codec='%s' packet_bytes=%zu error='%s'",
+                obs_output_get_name(feed.output) ? obs_output_get_name(feed.output) : "(unknown)",
+                codec, static_cast<size_t>(packet->size), detail.constData());
+            state.Fail(error);
         }
-        state.Fail(error);
     }
 };
 
@@ -201,8 +224,8 @@ bool TikTokLiveSession::Start(const TikTokOutputConfig &config, const std::vecto
         auto encoder = output ? obs_output_get_video_encoder(output) : nullptr;
         const char *codec = encoder ? obs_encoder_get_codec(encoder) : nullptr;
         const bool supported = codec && (strcmp(codec, "h264") == 0 || strcmp(codec, "hevc") == 0);
-        if (encoder)
-            obs_encoder_release(encoder);
+        // obs_output_get_video_encoder() returns a borrowed pointer. The
+        // output owns the reference; releasing it here corrupts encoder lifetime.
         if (!supported) {
             s.Fail("Choose an H.264 or HEVC encoder for the TikTok vertical output.");
             return false;

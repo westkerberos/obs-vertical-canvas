@@ -2,6 +2,8 @@
 
 #include <list>
 #include <exception>
+#include <memory>
+#include <vector>
 
 #include "version.h"
 
@@ -76,25 +78,15 @@ static bool IsTwitchEbcVerticalEncoderSelected(obs_data_t *settings)
 	return selected_encoder && strcmp(selected_encoder, TWITCH_EBC_VERTICAL_ENCODER) == 0;
 }
 
-static bool ConfirmIndependentVerticalEncoderFallback(QWidget *parent)
-{
-	QMessageBox prompt(
-		QMessageBox::Warning,
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Title")),
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Message")),
-		QMessageBox::NoButton, parent);
-	auto *continue_button = prompt.addButton(
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.Continue")),
-		QMessageBox::AcceptRole);
-	auto *start_twitch_button = prompt.addButton(
-		QString::fromUtf8(obs_module_text("TikTok.EBCUnavailable.StartTwitchFirst")),
-		QMessageBox::RejectRole);
-	prompt.setDefaultButton(start_twitch_button);
-	prompt.exec();
-	return prompt.clickedButton() == continue_button;
-}
-
 inline std::list<CanvasDock *> canvas_docks;
+
+// Retain OBS objects process-wide if asynchronous shutdown exceeds its deadline.
+namespace {
+auto *shutdown_output_leases = new std::vector<obs_output_t *>();
+auto *shutdown_stream_leases = new std::vector<StreamServer>();
+auto *shutdown_canvas_leases = new std::vector<std::shared_ptr<obs_canvas_t>>();
+auto *shutdown_source_leases = new std::vector<std::shared_ptr<obs_source_t>>();
+}
 
 void clear_canvas_docks()
 {
@@ -693,7 +685,7 @@ bool obs_module_load(void)
 		return false;
 	}
 
-	blog(LOG_INFO, "[Vertical Canvas] loaded version %s", PROJECT_VERSION);
+	blog(LOG_INFO, "[Vertical Canvas] loaded version %s (WEST build %s, commit %s)", PROJECT_VERSION, WEST_BUILD_ID, WEST_BUILD_COMMIT);
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
@@ -1742,100 +1734,182 @@ CanvasDock::~CanvasDock()
 
 	std::list<obs_output_t *> outputsToStop;
 
-	if (obs_output_active(recordOutput)) {
+	// Disconnect callbacks before requesting asynchronous stops. In particular,
+	// stream_output_stop() posts work to this QObject from OBS worker threads.
+	if (recordOutput && obs_output_active(recordOutput)) {
 		obs_output_stop(recordOutput);
 		outputsToStop.push_back(recordOutput);
-	} else {
-		// The output owns its attached encoders; releasing the output releases them.
-		obs_output_release(recordOutput);
 	}
-	recordOutput = nullptr;
 
 	if (replayOutput) {
 		auto rpsh = obs_output_get_signal_handler(replayOutput);
 		signal_handler_disconnect(rpsh, "saved", replay_saved, this);
+		if (obs_output_active(replayOutput)) {
+			obs_output_stop(replayOutput);
+			outputsToStop.push_back(replayOutput);
+		}
 	}
 
-	if (obs_output_active(replayOutput)) {
-		obs_output_stop(replayOutput);
-		outputsToStop.push_back(replayOutput);
-	} else {
-		obs_output_release(replayOutput);
-	}
-	replayOutput = nullptr;
-
-	if (obs_output_active(virtualCamOutput)) {
+	if (virtualCamOutput && obs_output_active(virtualCamOutput)) {
 		obs_output_stop(virtualCamOutput);
 		outputsToStop.push_back(virtualCamOutput);
-	} else {
-		obs_output_release(virtualCamOutput);
 	}
-	virtualCamOutput = nullptr;
 
-	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
-			obs_output_stop(it->output);
-			obs_service_release(it->service);
-			it->service = nullptr;
-			outputsToStop.push_back(it->output);
-		} else {
-			obs_service_release(it->service);
-			obs_output_release(it->output);
+	for (auto &it : streamOutputs) {
+		if (!it.output)
+			continue;
+		auto output_signal = obs_output_get_signal_handler(it.output);
+		signal_handler_disconnect(output_signal, "start", stream_output_start, this);
+		signal_handler_disconnect(output_signal, "stop", stream_output_stop, this);
+		// TikTok Dual LIVE owns a separate landscape output. Stop that feed
+		// explicitly before releasing the session object.
+		if (it.tiktokSession)
+			it.tiktokSession->Stop();
+		if (obs_output_active(it.output)) {
+			obs_output_stop(it.output);
+			outputsToStop.push_back(it.output);
 		}
-		obs_data_release(it->settings);
 	}
-	streamOutputs.clear();
+
+	// Keep output services, encoders, canvases and the multi-canvas source alive
+	// while asynchronous stop callbacks complete. Output->service is borrowed.
+	bool all_outputs_stopped = false;
+	for (int wait = 0; wait < 200; ++wait) {
+		all_outputs_stopped = true;
+		for (auto output : outputsToStop) {
+			if (output && obs_output_active(output)) {
+				all_outputs_stopped = false;
+				break;
+			}
+		}
+		if (all_outputs_stopped)
+			break;
+		os_sleep_ms(100);
+	}
+
+	if (all_outputs_stopped) {
+		// Detach encoder->video links only after every local output stopped and
+		// before the canvas/video context is released.
+		DestroyVideo();
+
+		if (recordOutput) {
+			obs_output_release(recordOutput);
+			recordOutput = nullptr;
+		}
+		if (replayOutput) {
+			obs_output_release(replayOutput);
+			replayOutput = nullptr;
+		}
+		if (virtualCamOutput) {
+			obs_output_release(virtualCamOutput);
+			virtualCamOutput = nullptr;
+		}
+
+		for (auto &it : streamOutputs) {
+			// obs_output_set_service() stores a borrowed pointer. Release the
+			// output first so OBS clears that link, then release the service.
+			if (it.output) {
+				obs_output_release(it.output);
+				it.output = nullptr;
+			}
+			if (it.service) {
+				obs_service_release(it.service);
+				it.service = nullptr;
+			}
+			if (it.settings) {
+				obs_data_release(it.settings);
+				it.settings = nullptr;
+			}
+		}
+		streamOutputs.clear();
+
+		if (multiCanvasSource) {
+			multi_canvas_source_remove_canvas(obs_obj_get_data(multiCanvasSource), canvas);
+			obs_source_release(multiCanvasSource);
+			multiCanvasSource = nullptr;
+		}
+		if (multiCanvasVideo) {
+			multiCanvasVideo = nullptr;
+			if (multiCanvas)
+				obs_canvas_set_channel(multiCanvas, 0, nullptr);
+		}
+		if (multiCanvas) {
+			obs_canvas_remove(multiCanvas);
+			obs_canvas_release(multiCanvas);
+			multiCanvas = nullptr;
+		}
+
+		auto ph = obs_get_proc_handler();
+		calldata_t cd = {0};
+		calldata_set_string(&cd, "canvas_name", CANVAS_NAME);
+		proc_handler_call(ph, "downstream_keyer_remove_canvas", &cd);
+		calldata_free(&cd);
+
+		if (canvas) {
+			obs_canvas_remove(canvas);
+			obs_canvas_release(canvas);
+			canvas = nullptr;
+		}
+	} else {
+		// A timeout is not permission to free objects still used by a worker.
+		// Deliberately retain the outstanding output/session/canvas references
+		// until process exit instead of risking a use-after-free in the renderer.
+		blog(LOG_ERROR,
+		     "[Vertical Canvas] Outputs did not all stop within 20 seconds; preserving active outputs, services, sessions and canvas render resources until process exit");
+		if (recordOutput) {
+			if (obs_output_active(recordOutput))
+				shutdown_output_leases->push_back(recordOutput);
+			else
+				obs_output_release(recordOutput);
+			recordOutput = nullptr;
+		}
+		if (replayOutput) {
+			if (obs_output_active(replayOutput))
+				shutdown_output_leases->push_back(replayOutput);
+			else
+				obs_output_release(replayOutput);
+			replayOutput = nullptr;
+		}
+		if (virtualCamOutput) {
+			if (obs_output_active(virtualCamOutput))
+				shutdown_output_leases->push_back(virtualCamOutput);
+			else
+				obs_output_release(virtualCamOutput);
+			virtualCamOutput = nullptr;
+		}
+		for (auto &it : streamOutputs) {
+			if (it.output && obs_output_active(it.output)) {
+				shutdown_stream_leases->push_back(std::move(it));
+			} else {
+				if (it.output)
+					obs_output_release(it.output);
+				if (it.service)
+					obs_service_release(it.service);
+				if (it.settings)
+					obs_data_release(it.settings);
+			}
+		}
+		streamOutputs.clear();
+
+		// Transfer these owning references without removing canvases or
+		// detaching the multi-canvas source while an output may still consume it.
+		if (multiCanvasSource) {
+			shutdown_source_leases->emplace_back(multiCanvasSource, obs_source_release);
+			multiCanvasSource = nullptr;
+		}
+		if (multiCanvas) {
+			shutdown_canvas_leases->emplace_back(multiCanvas, obs_canvas_release);
+			multiCanvas = nullptr;
+		}
+		if (canvas) {
+			shutdown_canvas_leases->emplace_back(canvas, obs_canvas_release);
+			canvas = nullptr;
+		}
+		multiCanvasVideo = nullptr;
+	}
 
 	obs_data_release(stream_encoder_settings);
 	obs_data_release(record_encoder_settings);
-
-	if (multiCanvasSource) {
-		multi_canvas_source_remove_canvas(obs_obj_get_data(multiCanvasSource), canvas);
-		obs_source_release(multiCanvasSource);
-		multiCanvasSource = nullptr;
-	}
-
-	if (multiCanvasVideo) {
-		multiCanvasVideo = nullptr;
-		obs_canvas_set_channel(multiCanvas, 0, nullptr);
-	}
-	if (multiCanvas) {
-		obs_canvas_remove(multiCanvas);
-		obs_canvas_release(multiCanvas);
-		multiCanvas = nullptr;
-	}
-
-	auto ph = obs_get_proc_handler();
-	calldata_t cd = {0};
-	calldata_set_string(&cd, "canvas_name", CANVAS_NAME);
-	proc_handler_call(ph, "downstream_keyer_remove_canvas", &cd);
-	calldata_free(&cd);
-
-	int wait = 100;
-	while (!outputsToStop.empty()) {
-		for (auto output : outputsToStop) {
-			if (obs_output_active(output)) {
-				continue;
-			}
-			obs_output_release(output);
-			outputsToStop.remove(output);
-			break;
-		}
-		os_sleep_ms(100);
-		wait--;
-		if (wait <= 0) {
-			break;
-		}
-	}
-
-	DestroyVideo();
-
-	if (canvas) {
-		obs_canvas_remove(canvas);
-		obs_canvas_release(canvas);
-		canvas = nullptr;
-	}
-
 	obs_enter_graphics();
 
 	if (overflow) {
@@ -1883,7 +1957,6 @@ CanvasDock::~CanvasDock()
 
 	transitions.clear();
 }
-
 void CanvasDock::setAction(QAction *a)
 {
 	action = a;
@@ -6293,18 +6366,20 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder(bool allow_ebc_encoder_reuse)
 						search->canvas_width > 0 && search->canvas_height > search->canvas_width &&
 						width > 0 && height > width &&
 						(uint64_t)width * search->canvas_height == (uint64_t)height * search->canvas_width;
+					const bool exact_canvas_resolution =
+						width == search->canvas_width && height == search->canvas_height;
 					blog(LOG_INFO,
-					     "[Aitum Vertical] EBC track[%zu]: '%s' %ux%u active=%s video_match=%s portrait_match=%s video=%p canvas_video=%p",
+					     "[Aitum Vertical] EBC track[%zu]: '%s' %ux%u active=%s video_match=%s portrait_match=%s exact_canvas_resolution=%s video=%p canvas_video=%p",
 					     index, obs_encoder_get_name(encoder), width, height,
 					     obs_encoder_active(encoder) ? "true" : "false",
 					     same_video ? "true" : "false", same_portrait_aspect ? "true" : "false",
+					     exact_canvas_resolution ? "true" : "false",
 					     (void *)encoder_video, (void *)search->canvas_video);
 
-					// Prefer pointer identity. If OBS exposes a different parent
-					// video pointer for a grouped encoder, use the matching portrait
-					// aspect ratio as a fallback; the EBC output contains both main
-					// landscape tracks and the Aitum Vertical portrait tracks.
-					if (!same_video && !same_portrait_aspect)
+					// Aspect ratio alone is insufficient: 360x640 is not an acceptable
+					// replacement for a configured 1080x1920 portrait EBC track.
+					// Returning nullptr triggers the existing explicit fallback prompt.
+					if (!exact_canvas_resolution || (!same_video && !same_portrait_aspect))
 						continue;
 
 					search->matching_encoders++;
@@ -6330,8 +6405,9 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder(bool allow_ebc_encoder_reuse)
 		}
 
 		blog(LOG_WARNING,
-		     "[Aitum Vertical] Twitch EBC encoder unavailable for canvas '%s': outputs=%zu inspected=%zu matching=%zu. Using independent vertical encoder fallback.",
+		     "[Aitum Vertical] Exact-resolution Twitch EBC encoder unavailable for canvas '%s' (%ux%u): outputs=%zu inspected=%zu matching=%zu. The caller must skip this output; no lower-resolution or independent-encoder fallback is permitted.",
 		     ebc_search.canvas_name ? ebc_search.canvas_name : "(unnamed)",
+		     ebc_search.canvas_width, ebc_search.canvas_height,
 		     ebc_search.matching_outputs, ebc_search.inspected_encoders, ebc_search.matching_encoders);
 		return nullptr;
 	}
@@ -6653,6 +6729,37 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 	}
 }
 
+static void LogTikTokOutputPreflight(obs_output_t *output)
+{
+	if (!output)
+		return;
+
+	auto *service = obs_output_get_service(output);
+	const char *serviceId = service ? obs_service_get_id(service) : nullptr;
+	const bool serviceCanTry = service && obs_service_can_try_to_connect(service);
+	const bool captureCanBegin = obs_output_can_begin_data_capture(output, 0);
+
+	// OBS output encoder getters return borrowed pointers. Read them synchronously
+	// while the owning output remains valid; do not release these pointers.
+	auto *video = obs_output_get_video_encoder(output);
+	auto *audio = obs_output_get_audio_encoder(output, 0);
+	const char *videoError = video ? obs_encoder_get_last_error(video) : nullptr;
+	const char *audioError = audio ? obs_encoder_get_last_error(audio) : nullptr;
+
+	blog(LOG_INFO,
+	     "[Vertical Canvas] TikTok primary preflight: service='%s' service_can_try=%s capture_can_begin=%s video='%s' codec='%s' active=%s error='%s' audio='%s' active=%s error='%s'",
+	     serviceId ? serviceId : "(missing)", serviceCanTry ? "true" : "false",
+	     captureCanBegin ? "true" : "false",
+	     video && obs_encoder_get_name(video) ? obs_encoder_get_name(video) : "(missing)",
+	     video && obs_encoder_get_codec(video) ? obs_encoder_get_codec(video) : "(unknown)",
+	     video && obs_encoder_active(video) ? "true" : "false",
+	     videoError && *videoError ? videoError : "(empty)",
+	     audio && obs_encoder_get_name(audio) ? obs_encoder_get_name(audio) : "(missing)",
+	     audio && obs_encoder_active(audio) ? "true" : "false",
+	     audioError && *audioError ? audioError : "(empty)");
+
+}
+
 void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 {
 	CreateStreamOutput(it);
@@ -6671,30 +6778,20 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			}
 			reused_twitch_ebc_encoder = true;
 		} else {
-			// The user explicitly selected Twitch EBC. Do not silently add another
-			// vertical encoder when Twitch has not finished creating its EBC tracks.
-			auto *main_window = static_cast<QWidget *>(obs_frontend_get_main_window());
-			if (!ConfirmIndependentVerticalEncoderFallback(main_window ? main_window : this)) {
-				blog(LOG_INFO,
-				     "[Vertical Canvas] Cancelled '%s' start because the selected Twitch EBC vertical encoder is unavailable",
-				     it->name.c_str());
-				if (started_video)
-					DestroyVideo();
-				return;
-			}
-			blog(LOG_WARNING,
-			     "[Vertical Canvas] User chose to continue '%s' with the independent vertical encoder because Twitch EBC is unavailable",
+			blog(LOG_ERROR,
+			     "[Vertical Canvas] Refusing to start '%s': the exact-resolution Twitch EBC portrait encoder is unavailable. No lower-resolution or independent-encoder fallback will be used.",
 			     it->name.c_str());
+			if (started_video)
+				DestroyVideo();
+			it->stopping = true;
+			return;
 		}
 	}
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 		if (!reused_twitch_ebc_encoder) {
-			if (IsTwitchEbcVerticalEncoderSelected(it->settings) || !venc_name || venc_name[0] == '\0') {
-				if (IsTwitchEbcVerticalEncoderSelected(it->settings))
-					blog(LOG_WARNING, "[Vertical Canvas] Twitch EBC was selected for '%s' but is unavailable; using the independent vertical encoder.",
-					     it->name.c_str());
+			if (!venc_name || venc_name[0] == '\0') {
 				auto old_enc = obs_output_get_video_encoder(it->output);
 				auto new_enc = GetStreamVideoEncoder();
 				if (old_enc != new_enc)
@@ -6807,7 +6904,20 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 					  Q_ARG(QString, QString::fromUtf8(it->active_key.c_str())));
 		return;
 	}
-	if (!obs_output_start(it->output)) {
+	if (it->tiktokSession)
+		LogTikTokOutputPreflight(it->output);
+	const bool primaryOutputStarted = obs_output_start(it->output);
+	if (it->tiktokSession) {
+		const char *outputName = obs_output_get_name(it->output);
+		const char *outputId = obs_output_get_id(it->output);
+		const char *outputError = obs_output_get_last_error(it->output);
+		blog(primaryOutputStarted ? LOG_INFO : LOG_ERROR,
+		     "[Vertical Canvas] TikTok primary output start result: name='%s' id='%s' started=%s active=%s last_error='%s'",
+		     outputName ? outputName : "(unknown)", outputId ? outputId : "(unknown)",
+		     primaryOutputStarted ? "true" : "false", obs_output_active(it->output) ? "true" : "false",
+		     outputError && *outputError ? outputError : "(empty)");
+	}
+	if (!primaryOutputStarted) {
 		if (started_video) {
 			DestroyVideo();
 		}
@@ -7135,28 +7245,6 @@ void CanvasDock::StartStream()
 	obs_encoder_t *audio_encoder = nullptr;
 	const bool started_video = StartVideo();
 
-	bool requires_twitch_ebc = false;
-	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (it->enabled && IsTwitchEbcVerticalEncoderSelected(it->settings)) {
-			requires_twitch_ebc = true;
-			break;
-		}
-	}
-	if (requires_twitch_ebc) {
-		auto ebc_encoder = GetStreamVideoEncoder(true);
-		if (ebc_encoder) {
-			obs_encoder_release(ebc_encoder);
-		} else {
-			auto *main_window = static_cast<QWidget *>(obs_frontend_get_main_window());
-			if (!ConfirmIndependentVerticalEncoderFallback(main_window ? main_window : this)) {
-				blog(LOG_INFO, "[Vertical Canvas] Cancelled Start All because the selected Twitch EBC vertical encoder is unavailable");
-				if (started_video)
-					DestroyVideo();
-				return;
-			}
-			blog(LOG_WARNING, "[Vertical Canvas] User chose to start selected vertical outputs with independent encoders because Twitch EBC is unavailable");
-		}
-	}
 	auto try_set_twitch_ebc_encoder_for_output = [this](obs_output_t *output, obs_data_t *settings) {
 		if (!IsTwitchEbcVerticalEncoderSelected(settings))
 			return false;
@@ -7174,8 +7262,8 @@ void CanvasDock::StartStream()
 		return true;
 	};
 	auto set_video_encoder_for_output = [this, &video_encoder](obs_output_t *output) {
-		// All ordinary vertical destinations share one fallback encoder when
-		// Twitch EBC is not available or the destination opted out.
+		// Ordinary vertical destinations that explicitly use an independent
+		// encoder share one vertical encoder.
 		if (!video_encoder)
 			video_encoder = GetStreamVideoEncoder();
 		if (video_encoder) {
@@ -7184,6 +7272,7 @@ void CanvasDock::StartStream()
 				obs_output_set_video_encoder(output, video_encoder);
 		}
 	};
+	std::vector<std::string> unavailable_ebc_outputs;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (!it->enabled) {
 			continue;
@@ -7199,16 +7288,20 @@ void CanvasDock::StartStream()
 		obs_data_release(s);
 
 		CreateStreamOutput(it);
+		const bool requires_twitch_ebc_encoder = IsTwitchEbcVerticalEncoderSelected(it->settings);
+		const bool reused_twitch_ebc_encoder =
+			try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
+		if (requires_twitch_ebc_encoder && !reused_twitch_ebc_encoder) {
+			unavailable_ebc_outputs.push_back(it->name);
+			blog(LOG_ERROR,
+			     "[Vertical Canvas] Skipping '%s': the exact-resolution Twitch EBC portrait encoder is unavailable. No lower-resolution or independent-encoder fallback will be used.",
+			     it->name.c_str());
+			continue;
+		}
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
-			const bool reused_twitch_ebc_encoder =
-				try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
-			if (!reused_twitch_ebc_encoder &&
-			    (IsTwitchEbcVerticalEncoderSelected(it->settings) || !venc_name || venc_name[0] == '\0')) {
-				if (IsTwitchEbcVerticalEncoderSelected(it->settings))
-					blog(LOG_WARNING, "[Vertical Canvas] Twitch EBC was selected for '%s' but is unavailable; using the independent vertical encoder.",
-					     it->name.c_str());
+			if (!reused_twitch_ebc_encoder && (!venc_name || venc_name[0] == '\0')) {
 				set_video_encoder_for_output(it->output);
 			} else if (!reused_twitch_ebc_encoder) {
 				obs_data_t *ves_apply = nullptr;
@@ -7290,7 +7383,7 @@ void CanvasDock::StartStream()
 			}
 		} else {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
-			if (!try_set_twitch_ebc_encoder_for_output(it->output, it->settings))
+			if (!reused_twitch_ebc_encoder)
 				set_video_encoder_for_output(it->output);
 			if (!audio_encoder)
 				audio_encoder = GetStreamAudioEncoder();
@@ -7315,6 +7408,17 @@ void CanvasDock::StartStream()
 		if (!it->enabled) {
 			continue;
 		}
+		bool ebc_unavailable = false;
+		for (const auto &name : unavailable_ebc_outputs) {
+			if (name == it->name) {
+				ebc_unavailable = true;
+				break;
+			}
+		}
+		if (ebc_unavailable) {
+			it->stopping = true;
+			continue;
+		}
 		it->stopping = false;
 		if (!PrepareTikTokOutput(it)) {
 			it->stopping = true;
@@ -7324,13 +7428,26 @@ void CanvasDock::StartStream()
 					  Q_ARG(QString, QString::fromUtf8(it->active_key.c_str())));
 			continue;
 		}
+		if (it->tiktokSession)
+			LogTikTokOutputPreflight(it->output);
 		if (config) {
 			OBSDataAutoRelease output_settings = obs_data_create();
 			obs_data_set_string(output_settings, "bind_ip", config_get_string(config, "Output", "BindIP"));
 			obs_data_set_string(output_settings, "ip_family", config_get_string(config, "Output", "IPFamily"));
 			obs_output_update(it->output, output_settings);
 		}
-		if (obs_output_start(it->output)) {
+		const bool primaryOutputStarted = obs_output_start(it->output);
+		if (it->tiktokSession) {
+			const char *outputName = obs_output_get_name(it->output);
+			const char *outputId = obs_output_get_id(it->output);
+			const char *outputError = obs_output_get_last_error(it->output);
+			blog(primaryOutputStarted ? LOG_INFO : LOG_ERROR,
+			     "[Vertical Canvas] TikTok primary output start result: name='%s' id='%s' started=%s active=%s last_error='%s'",
+			     outputName ? outputName : "(unknown)", outputId ? outputId : "(unknown)",
+			     primaryOutputStarted ? "true" : "false", obs_output_active(it->output) ? "true" : "false",
+			     outputError && *outputError ? outputError : "(empty)");
+		}
+		if (primaryOutputStarted) {
 			success = true;
 			if (it->tiktokSession)
 				it->tiktokSession->ConfirmStarted();
