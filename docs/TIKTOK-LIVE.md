@@ -66,11 +66,21 @@ The EBC pre-flight also runs for Start All. The default choice is the safe/cance
 
 Turn off the automatic reuse option to configure independent portrait/landscape layouts. The manual editor supports separate scenes/canvases, width/height, video encoders, bitrate, frame-rate divisor, Fit/Crop framing, shared/independent audio and encoder properties. Use it only when you want layouts different from your existing Vertical and Main Canvas outputs.
 
-### Failure and stop behaviour
+### Failure, reconnect guard and manual retry
 
-Portrait and Landscape use separate RTMP output transports. A landscape transport failure is logged and can be retried by OBS; it no longer forcibly ends the portrait output. This avoids turning a secondary-feed failure into a full TikTok LIVE teardown. It also means a session can temporarily be **portrait-only** while Landscape is reconnecting or stopped. Confirm both feeds in TikTok; an active OBS portrait output alone does not prove Landscape is delivering.
+Portrait and Landscape use separate RTMP output transports. A Landscape transport failure must not end the Portrait output or the managed TikTok LIVE session.
 
-A deliberate user stop of the TikTok destination still tears down the managed LIVE session and its feeds. Check the OBS log for the specific RTMP send/connect error before changing codec, bitrate or ingest settings.
+Vertical Canvas now observes the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three rapid reconnect cycles inside the 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. This prevents OBS from looping indefinitely when a TCP connection is accepted and then reset immediately after media starts.
+
+When this happens:
+- Portrait remains live; the dock status reports that Landscape failed.
+- The stream menu exposes **Retry TikTok Landscape** once OBS has finished stopping the failed transport. If the menu was already open while it was stopping, close and reopen it.
+- Manual retry reuses the exact Landscape RTMP server and key TikTok supplied for the current LIVE session. It does not switch hosts, reuse credentials from a previous session, or replace the configured Main Canvas encoder.
+- An OBS retry-start result is not proof that TikTok is receiving the feed. Confirm Portrait and Landscape in TikTok.
+
+The current integration consumes one Landscape RTMP URL from TikTok's response. It does not currently have a validated alternate Landscape host to fail over to automatically. A host switch must only use another candidate explicitly supplied and supported by TikTok for the same current-session Landscape key; a hostname seen in an older session is not a safe fallback.
+
+A deliberate user stop of the TikTok destination still tears down the managed LIVE session and both feeds. Check the OBS log for the specific RTMP send/connect error before changing encoder or ingest settings. The automatic Main Canvas HEVC/H.265 encoder reuse is preserved.
 
 ## What this integration does not do
 
