@@ -6738,11 +6738,11 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 								QMessageBox::warning(this, QStringLiteral("TikTok Landscape retry failed"),
 									error.isEmpty() ? QStringLiteral("OBS could not restart the Landscape transport.") : error);
 							} else {
-								streamStatusMessage = QStringLiteral("TikTok Landscape retry requested");
-								statusLabel->setText(streamStatusMessage);
+								streamStatusMessage.clear();
+								statusLabel->setText(QStringLiteral("TikTok Landscape retry started — delivery not yet confirmed"));
 								statusLabel->setToolTip(QStringLiteral(
-									"Landscape is retrying with the server and key assigned by TikTok to this current LIVE session."));
-								replayStatusResetTimer.stop();
+									"OBS accepted the retry request. Confirm the Landscape feed in TikTok; this does not prove that TikTok is receiving it."));
+								replayStatusResetTimer.start(4000);
 							}
 							UpdateMulti();
 							return;
