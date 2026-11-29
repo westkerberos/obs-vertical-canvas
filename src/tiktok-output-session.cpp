@@ -411,9 +411,13 @@ struct TikTokOutputSession::DualFeedState {
         QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, eventAt] {
             if (!state || state->stopping.load(std::memory_order_acquire) || state->landscapeFailed)
                 return;
+            const auto windowElapsedMs = state->reconnectWindowStartedAt.time_since_epoch().count() == 0
+                ? -1LL
+                : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    eventAt - state->reconnectWindowStartedAt).count());
             blog(LOG_INFO,
-                "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect_success quick_reconnects=%d",
-                state->quickReconnects);
+                "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect_success quick_reconnects=%d window_elapsed_ms=%lld",
+                state->quickReconnects, windowElapsedMs);
         }, Qt::QueuedConnection);
     }
 
