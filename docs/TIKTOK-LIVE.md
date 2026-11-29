@@ -70,7 +70,7 @@ Turn off the automatic reuse option to configure independent portrait/landscape 
 
 Portrait and Landscape use separate RTMP output transports. A Landscape transport failure must not end the Portrait output or the managed TikTok LIVE session.
 
-This branch adds monitoring of the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three reconnect events within one 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. This is intended to prevent OBS from looping indefinitely when a TCP connection is accepted and then reset immediately after media starts.
+This branch adds monitoring of the Landscape output's OBS `reconnect`, `reconnect_success` and `stop` signals. If it detects three reconnect events within one 20-second window, it marks Landscape as failed and stops only that secondary transport. A terminal Landscape stop while Portrait is still active is surfaced through the same failure state. This is intended to prevent OBS from looping indefinitely when a TCP connection is accepted and then reset immediately after media starts. It also checks the startup handoff: Landscape starts during preparation, before Portrait, so a Landscape transport that has already stopped is detected once Portrait becomes active.
 
 When this happens:
 - Portrait remains live; the dock status reports that Landscape failed.
