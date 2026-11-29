@@ -8507,9 +8507,18 @@ void CanvasDock::OnStreamStart()
 	streamButton->setIcon(streamActiveIcon);
 	streamButton->setText("00:00");
 	streamButton->setChecked(true);
-	streamStatusMessage.clear();
-	statusLabel->setText("");
-	statusLabel->setToolTip("");
+	bool landscapeFailureActive = false;
+	for (const auto &it : streamOutputs) {
+		if (obs_output_active(it.output) && it.tiktokSession && it.tiktokSession->LandscapeFailed()) {
+			landscapeFailureActive = true;
+			break;
+		}
+	}
+	if (!landscapeFailureActive) {
+		streamStatusMessage.clear();
+		statusLabel->setText("");
+		statusLabel->setToolTip("");
+	}
 	UpdateMulti();
 	CheckReplayBuffer(true);
 }
@@ -8566,6 +8575,9 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 				if (it->tiktokSession == session)
 					it->tiktokSession.reset();
 				it->tiktokStopInProgress = false;
+				streamStatusMessage.clear();
+				statusLabel->setText("");
+				statusLabel->setToolTip("");
 				if (last_error.isEmpty() && !sessionError.isEmpty())
 					last_error = sessionError;
 			}
