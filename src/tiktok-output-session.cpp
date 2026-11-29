@@ -273,7 +273,7 @@ struct TikTokOutputSession::DualFeedState {
     bool reconnectSuccessConnected = false;
     bool landscapeFailed = false;
     int quickReconnects = 0;
-    std::chrono::steady_clock::time_point lastConnectionStartedAt{};
+    std::chrono::steady_clock::time_point reconnectWindowStartedAt{};
     std::string landscapeServer;
     std::string landscapeKey;
     std::function<void(const QString &)> landscapeFailureCallback;
@@ -359,15 +359,16 @@ struct TikTokOutputSession::DualFeedState {
                 state->landscapeFailed || !state->landscapeOutput)
                 return;
 
-            const auto elapsed = state->lastConnectionStartedAt.time_since_epoch().count() == 0
-                ? state->kQuickReconnectWindow + std::chrono::seconds(1)
-                : eventAt - state->lastConnectionStartedAt;
-            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-            if (elapsed <= state->kQuickReconnectWindow)
-                ++state->quickReconnects;
-            else
+            const bool newWindow = state->reconnectWindowStartedAt.time_since_epoch().count() == 0 ||
+                eventAt - state->reconnectWindowStartedAt > state->kQuickReconnectWindow;
+            if (newWindow) {
+                state->reconnectWindowStartedAt = eventAt;
                 state->quickReconnects = 1;
-            state->lastConnectionStartedAt = eventAt;
+            } else {
+                ++state->quickReconnects;
+            }
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                eventAt - state->reconnectWindowStartedAt).count();
 
             blog(LOG_WARNING,
                 "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect quick_reconnects=%d limit=%d elapsed_ms=%lld window_ms=%lld",
@@ -410,7 +411,6 @@ struct TikTokOutputSession::DualFeedState {
         QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, eventAt] {
             if (!state || state->stopping.load(std::memory_order_acquire) || state->landscapeFailed)
                 return;
-            state->lastConnectionStartedAt = eventAt;
             blog(LOG_INFO,
                 "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect_success quick_reconnects=%d",
                 state->quickReconnects);
@@ -602,7 +602,7 @@ struct TikTokOutputSession::DualFeedState {
         landscapeKey = key;
         landscapeFailed = false;
         quickReconnects = 0;
-        lastConnectionStartedAt = std::chrono::steady_clock::now();
+        reconnectWindowStartedAt = {};
         OBSDataAutoRelease settings = obs_service_get_settings(landscapeService);
         obs_data_set_string(settings, "server", server.c_str());
         obs_data_set_string(settings, "key", key.c_str());
@@ -669,7 +669,7 @@ struct TikTokOutputSession::DualFeedState {
 
         landscapeFailed = false;
         quickReconnects = 0;
-        lastConnectionStartedAt = std::chrono::steady_clock::now();
+        reconnectWindowStartedAt = {};
         obs_output_set_last_error(landscapeOutput, "");
         const bool started = obs_output_start(landscapeOutput);
         const char *detail = obs_output_get_last_error(landscapeOutput);
