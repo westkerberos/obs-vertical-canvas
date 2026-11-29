@@ -632,6 +632,26 @@ struct TikTokOutputSession::DualFeedState {
         return true;
     }
 
+    void PrimaryStarted()
+    {
+        // Landscape is started during preparation, before the Portrait output.
+        // Catch a terminal Landscape stop in that short startup interval.
+        if (stopping.load(std::memory_order_acquire) || landscapeFailed ||
+            !landscapeOutput || obs_output_active(landscapeOutput))
+            return;
+
+        landscapeFailed = true;
+        const QString message = QStringLiteral(
+            "TikTok Landscape stopped before Portrait became active. Portrait remains live. "
+            "Retry Landscape from the Vertical Canvas stream menu using the current LIVE session endpoint.");
+        const QByteArray detail = message.toUtf8();
+        obs_output_set_last_error(landscapeOutput, detail.constData());
+        blog(LOG_ERROR,
+            "[Vertical Canvas] TikTok landscape was already stopped when the Portrait output became active; preserving Portrait and exposing manual retry");
+        if (landscapeFailureCallback)
+            landscapeFailureCallback(message);
+    }
+
     bool LandscapeRetryAvailable() const
     {
         return landscapeFailed && landscapeOutput && !stopping.load(std::memory_order_acquire) &&
@@ -887,6 +907,8 @@ void TikTokOutputSession::ConfirmStarted()
 {
     if (liveStudio_)
         liveStudio_->ConfirmStarted();
+    if (dual_)
+        dual_->PrimaryStarted();
 }
 
 void TikTokOutputSession::CancelPreparation()
