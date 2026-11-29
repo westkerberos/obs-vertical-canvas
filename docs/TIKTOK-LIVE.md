@@ -78,7 +78,7 @@ When this happens:
 - Manual retry reuses the exact Landscape RTMP server and key TikTok supplied for the current LIVE session. It does not switch hosts, reuse credentials from a previous session, or replace the configured Main Canvas encoder.
 - An OBS retry-start result is not proof that TikTok is receiving the feed. Confirm Portrait and Landscape in TikTok.
 
-The current integration consumes one Landscape RTMP URL from TikTok's response. It does not currently have a validated alternate Landscape host to fail over to automatically. A host switch must only use another candidate explicitly supplied and supported by TikTok for the same current-session Landscape key; a hostname seen in an older session is not a safe fallback.
+The current integration consumes one Landscape RTMP URL from TikTok's response. It does not currently have a validated alternate Landscape host to fail over to automatically. A host switch must only use another candidate explicitly supplied and supported by TikTok for the same current-session Landscape key; a hostname seen in an older session is not a safe fallback. Startup diagnostics also enumerate RTMP URL candidate field paths and hostnames from TikTok's `stream_url` and `multi_stream_url` objects; URL paths and stream keys are intentionally omitted. This is evidence gathering only and does not activate any alternate URL.
 
 A deliberate user stop of the TikTok destination still tears down the managed LIVE session and both feeds. Check the OBS log for the specific RTMP send/connect error before changing encoder or ingest settings. The automatic Main Canvas HEVC/H.265 encoder reuse is preserved.
 
