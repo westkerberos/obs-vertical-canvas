@@ -180,7 +180,6 @@ struct TikTokLiveSession::State {
         feed.firstPacketAtMs.compare_exchange_strong(expectedFirst, now, std::memory_order_relaxed);
         feed.lastPacketAtMs.store(now, std::memory_order_relaxed);
         feed.lastDtsUsec.store(packet->dts_usec, std::memory_order_relaxed);
-        state.sending = true;
 
         if (packet->type == OBS_ENCODER_AUDIO) {
             const std::uint64_t count = feed.audioPackets.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -192,6 +191,7 @@ struct TikTokLiveSession::State {
                     static_cast<int>(packet->track_idx), static_cast<size_t>(packet->size), static_cast<long long>(packet->dts_usec));
             }
         } else if (packet->type == OBS_ENCODER_VIDEO && packet->track_idx == 0) {
+            state.sending = true;
             const std::uint64_t count = feed.videoPackets.fetch_add(1, std::memory_order_relaxed) + 1;
             feed.videoBytes.fetch_add(static_cast<std::uint64_t>(packet->size), std::memory_order_relaxed);
             if (count == 1) {
