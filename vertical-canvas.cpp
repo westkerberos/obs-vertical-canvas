@@ -6739,6 +6739,8 @@ static void LogTikTokOutputPreflight(obs_output_t *output)
 	const bool serviceCanTry = service && obs_service_can_try_to_connect(service);
 	const bool captureCanBegin = obs_output_can_begin_data_capture(output, 0);
 
+	// OBS output encoder getters return borrowed pointers. Read them synchronously
+	// while the owning output remains valid; do not release these pointers.
 	auto *video = obs_output_get_video_encoder(output);
 	auto *audio = obs_output_get_audio_encoder(output, 0);
 	const char *videoError = video ? obs_encoder_get_last_error(video) : nullptr;
