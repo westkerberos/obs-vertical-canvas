@@ -6729,6 +6729,39 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 	}
 }
 
+static void LogTikTokOutputPreflight(obs_output_t *output)
+{
+	if (!output)
+		return;
+
+	auto *service = obs_output_get_service(output);
+	const char *serviceId = service ? obs_service_get_id(service) : nullptr;
+	const bool serviceCanTry = service && obs_service_can_try_to_connect(service);
+	const bool captureCanBegin = obs_output_can_begin_data_capture(output, 0);
+
+	auto *video = obs_output_get_video_encoder(output);
+	auto *audio = obs_output_get_audio_encoder(output, 0);
+	const char *videoError = video ? obs_encoder_get_last_error(video) : nullptr;
+	const char *audioError = audio ? obs_encoder_get_last_error(audio) : nullptr;
+
+	blog(LOG_INFO,
+	     "[Vertical Canvas] TikTok primary preflight: service='%s' service_can_try=%s capture_can_begin=%s video='%s' codec='%s' active=%s error='%s' audio='%s' active=%s error='%s'",
+	     serviceId ? serviceId : "(missing)", serviceCanTry ? "true" : "false",
+	     captureCanBegin ? "true" : "false",
+	     video && obs_encoder_get_name(video) ? obs_encoder_get_name(video) : "(missing)",
+	     video && obs_encoder_get_codec(video) ? obs_encoder_get_codec(video) : "(unknown)",
+	     video && obs_encoder_active(video) ? "true" : "false",
+	     videoError && *videoError ? videoError : "(empty)",
+	     audio && obs_encoder_get_name(audio) ? obs_encoder_get_name(audio) : "(missing)",
+	     audio && obs_encoder_active(audio) ? "true" : "false",
+	     audioError && *audioError ? audioError : "(empty)");
+
+	if (video)
+		obs_encoder_release(video);
+	if (audio)
+		obs_encoder_release(audio);
+}
+
 void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 {
 	CreateStreamOutput(it);
@@ -6873,6 +6906,8 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 					  Q_ARG(QString, QString::fromUtf8(it->active_key.c_str())));
 		return;
 	}
+	if (it->tiktokSession)
+		LogTikTokOutputPreflight(it->output);
 	const bool primaryOutputStarted = obs_output_start(it->output);
 	if (it->tiktokSession) {
 		const char *outputName = obs_output_get_name(it->output);
@@ -7395,6 +7430,8 @@ void CanvasDock::StartStream()
 					  Q_ARG(QString, QString::fromUtf8(it->active_key.c_str())));
 			continue;
 		}
+		if (it->tiktokSession)
+			LogTikTokOutputPreflight(it->output);
 		if (config) {
 			OBSDataAutoRelease output_settings = obs_data_create();
 			obs_data_set_string(output_settings, "bind_ip", config_get_string(config, "Output", "BindIP"));
