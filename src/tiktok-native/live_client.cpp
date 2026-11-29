@@ -21,6 +21,7 @@
 #include <QLocale>
 #include <QRandomGenerator>
 #include <QTimeZone>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QFile>
@@ -662,6 +663,43 @@ QString split_stream_url(const QString &push_url, QString *server, QString *key)
 	return {};
 }
 
+void log_rtmp_url_candidates(const QJsonValue &value, const QString &fieldPath, int depth = 0)
+{
+	if (depth > 4)
+		return;
+
+	if (value.isObject()) {
+		const QJsonObject object = value.toObject();
+		for (auto it = object.constBegin(); it != object.constEnd(); ++it)
+			log_rtmp_url_candidates(it.value(), fieldPath + QLatin1Char('.') + it.key(), depth + 1);
+		return;
+	}
+
+	if (value.isArray()) {
+		const QJsonArray array = value.toArray();
+		for (qsizetype i = 0; i < array.size(); ++i)
+			log_rtmp_url_candidates(array.at(i), fieldPath + QStringLiteral("[%1]").arg(i), depth + 1);
+		return;
+	}
+
+	if (!value.isString())
+		return;
+
+	const QString candidate = value.toString().trimmed();
+	if (!candidate.startsWith(QStringLiteral("rtmp://"), Qt::CaseInsensitive) &&
+		!candidate.startsWith(QStringLiteral("rtmps://"), Qt::CaseInsensitive))
+		return;
+
+	const QUrl url(candidate);
+	const QString host = url.host();
+	const QByteArray fieldUtf8 = fieldPath.toUtf8();
+	const QByteArray hostUtf8 = host.toUtf8();
+	blog(LOG_INFO,
+		"[Vertical Canvas] TikTok RTMP URL candidate: field='%s' host='%s' valid=%s",
+		fieldUtf8.constData(), host.isEmpty() ? "(unresolved)" : hostUtf8.constData(),
+		url.isValid() && !host.isEmpty() ? "true" : "false");
+}
+
 QString room_id_from(const QJsonObject &room)
 {
 	const QJsonObject living = room.value(QStringLiteral("living_room_attrs")).toObject();
@@ -805,6 +843,9 @@ LiveSyncResult prepare_live_room_sync(CurlSession &session, TikTokStudioAccountC
 	const QJsonObject room = tiktok_studio_room_object(room_payload);
 	const QJsonObject stream_url = room.value(QStringLiteral("stream_url")).toObject();
 	const QJsonObject dual_stream_url = room.value(QStringLiteral("multi_stream_url")).toObject();
+	// Enumerate RTMP URL candidates without exposing push keys or URL paths.
+	log_rtmp_url_candidates(stream_url, QStringLiteral("stream_url"));
+	log_rtmp_url_candidates(dual_stream_url, QStringLiteral("multi_stream_url"));
 	update_session_cookies(session, &account);
     account.live_webcast_host = primary_host;
 	result.live.account = account;
