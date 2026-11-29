@@ -272,6 +272,7 @@ struct TikTokOutputSession::DualFeedState {
     bool reconnectConnected = false;
     bool reconnectSuccessConnected = false;
     bool landscapeFailed = false;
+    std::atomic_bool landscapeStopObserved{false};
     int quickReconnects = 0;
     std::chrono::steady_clock::time_point reconnectWindowStartedAt{};
     std::string landscapeServer;
@@ -427,6 +428,7 @@ struct TikTokOutputSession::DualFeedState {
         if (!state || state->stopping)
             return;
 
+        state->landscapeStopObserved.store(true, std::memory_order_release);
         const int code = static_cast<int>(calldata_int(data, "code"));
         const char *detail = state->landscapeOutput ? obs_output_get_last_error(state->landscapeOutput) : nullptr;
         const QString message = detail && *detail ? QString::fromUtf8(detail)
@@ -605,6 +607,7 @@ struct TikTokOutputSession::DualFeedState {
         landscapeServer = server;
         landscapeKey = key;
         landscapeFailed = false;
+        landscapeStopObserved.store(false, std::memory_order_release);
         quickReconnects = 0;
         reconnectWindowStartedAt = {};
         OBSDataAutoRelease settings = obs_service_get_settings(landscapeService);
@@ -639,9 +642,11 @@ struct TikTokOutputSession::DualFeedState {
     void PrimaryStarted()
     {
         // Landscape is started during preparation, before the Portrait output.
-        // Catch a terminal Landscape stop in that short startup interval.
+        // Only treat it as failed when OBS actually emitted its terminal stop
+        // signal during that startup handoff. An inactive output can simply be
+        // in the middle of its asynchronous initial RTMP connection.
         if (stopping.load(std::memory_order_acquire) || landscapeFailed ||
-            !landscapeOutput || obs_output_active(landscapeOutput))
+            !landscapeOutput || !landscapeStopObserved.load(std::memory_order_acquire))
             return;
 
         landscapeFailed = true;
@@ -692,6 +697,7 @@ struct TikTokOutputSession::DualFeedState {
         obs_service_update(landscapeService, settings);
 
         landscapeFailed = false;
+        landscapeStopObserved.store(false, std::memory_order_release);
         quickReconnects = 0;
         reconnectWindowStartedAt = {};
         obs_output_set_last_error(landscapeOutput, "");
