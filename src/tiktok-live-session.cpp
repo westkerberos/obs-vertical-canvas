@@ -224,8 +224,8 @@ bool TikTokLiveSession::Start(const TikTokOutputConfig &config, const std::vecto
         auto encoder = output ? obs_output_get_video_encoder(output) : nullptr;
         const char *codec = encoder ? obs_encoder_get_codec(encoder) : nullptr;
         const bool supported = codec && (strcmp(codec, "h264") == 0 || strcmp(codec, "hevc") == 0);
-        if (encoder)
-            obs_encoder_release(encoder);
+        // obs_output_get_video_encoder() returns a borrowed pointer. The
+        // output owns the reference; releasing it here corrupts encoder lifetime.
         if (!supported) {
             s.Fail("Choose an H.264 or HEVC encoder for the TikTok vertical output.");
             return false;
