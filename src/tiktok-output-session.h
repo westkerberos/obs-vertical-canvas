@@ -12,7 +12,11 @@ public:
     TikTokOutputSession();
     ~TikTokOutputSession();
     bool Start(const TikTokOutputConfig &config, obs_output *output,
-        std::function<void(const QJsonObject &)> saveDevices);
+        std::function<void(const QJsonObject &)> saveDevices,
+        std::function<void(const QString &)> landscapeFailure = {});
+    bool LandscapeFailed() const;
+    bool LandscapeRetryAvailable() const;
+    bool RetryLandscape(QString *error = nullptr);
     void ConfirmStarted();
     void CancelPreparation();
     void Stop();
