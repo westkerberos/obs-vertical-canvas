@@ -6756,10 +6756,6 @@ static void LogTikTokOutputPreflight(obs_output_t *output)
 	     audio && obs_encoder_active(audio) ? "true" : "false",
 	     audioError && *audioError ? audioError : "(empty)");
 
-	if (video)
-		obs_encoder_release(video);
-	if (audio)
-		obs_encoder_release(audio);
 }
 
 void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
