@@ -94,7 +94,6 @@ struct TikTokLiveSession::State {
         obs_output_t* output;
         std::atomic_bool firstPacketLogged{false};
         std::atomic_bool firstVideoLogged{false};
-        std::atomic_bool firstAudioLogged{false};
         std::atomic<uint64_t> videoPackets{0}, videoBytes{0}, audioPackets{0}, audioBytes{0};
         std::atomic<uint64_t> signedPackets{0}, noSeiPackets{0}, signingErrors{0};
         std::atomic<qint64> firstPacketAtMs{0}, lastPacketAtMs{0}, lastDtsUsec{0};
@@ -189,9 +188,9 @@ struct TikTokLiveSession::State {
             feed.audioBytes.fetch_add(static_cast<uint64_t>(packet->size), std::memory_order_relaxed);
             if (count == 1) {
                 blog(LOG_INFO,
-                    "[Vertical Canvas] TikTok first audio packet: output='%s' track=%u bytes=%zu dts_usec=%lld",
+                    "[Vertical Canvas] TikTok first audio packet: output='%s' track=%d bytes=%zu dts_usec=%lld",
                     obs_output_get_name(feed.output) ? obs_output_get_name(feed.output) : "(unknown)",
-                    packet->track_idx, static_cast<size_t>(packet->size), static_cast<long long>(packet->dts_usec));
+                    static_cast<int>(packet->track_idx), static_cast<size_t>(packet->size), static_cast<long long>(packet->dts_usec));
             }
         } else if (packet->type == OBS_ENCODER_VIDEO && packet->track_idx == 0) {
             const uint64_t count = feed.videoPackets.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -272,7 +271,8 @@ struct TikTokLiveSession::State {
         } else if (now >= next && feed.nextProgressLogMs.compare_exchange_strong(next, now + 5000, std::memory_order_relaxed)) {
             Report(feed, "packet_progress");
         }
-    }};
+    }
+};
 
 TikTokLiveSession::TikTokLiveSession() : state_(std::make_unique<State>())
 {
