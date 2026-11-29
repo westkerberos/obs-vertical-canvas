@@ -597,17 +597,25 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
         }
         server_ = liveStudio_->Server(false);
         key_ = liveStudio_->Key(false);
-        const std::string landscapeServer = liveStudio_->Server(true);
+        const std::string landscapeApiServer = liveStudio_->Server(true);
         const std::string landscapeKey = liveStudio_->Key(true);
+
+        // Controlled A/B test against the known-working 1.6.7 route: keep the
+        // dedicated Landscape key, but send it to the Portrait ingest host.
+        // The API-provided Landscape host is retained in diagnostics so this
+        // can be reverted immediately if host selection is not the cause.
+        const std::string landscapeServer = server_;
         const QString portraitHost = TikTokEndpointHost(server_);
-        const QString landscapeHost = TikTokEndpointHost(landscapeServer);
+        const QString landscapeApiHost = TikTokEndpointHost(landscapeApiServer);
+        const QString landscapeSelectedHost = TikTokEndpointHost(landscapeServer);
         const QByteArray portraitHostUtf8 = portraitHost.toUtf8();
-        const QByteArray landscapeHostUtf8 = landscapeHost.toUtf8();
+        const QByteArray landscapeApiHostUtf8 = landscapeApiHost.toUtf8();
+        const QByteArray landscapeSelectedHostUtf8 = landscapeSelectedHost.toUtf8();
         blog(LOG_INFO,
-            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_host='%s' portrait_key=%s landscape_key=%s",
-            portraitHostUtf8.constData(), landscapeHostUtf8.constData(),
+            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_api_host='%s' landscape_selected_host='%s' portrait_key=%s landscape_key=%s",
+            portraitHostUtf8.constData(), landscapeApiHostUtf8.constData(), landscapeSelectedHostUtf8.constData(),
             key_.empty() ? "missing" : "present", landscapeKey.empty() ? "missing" : "present");
-        if (server_.empty() || key_.empty() ||
+        if (server_.empty() || key_.empty() || landscapeApiServer.empty() || landscapeKey.empty() ||
             !dual_->StartLandscape(landscapeServer, landscapeKey, &layoutError)) {
             error_ = !layoutError.isEmpty() ? layoutError : QString("TikTok did not return both RTMP feed endpoints.");
             Stop();
