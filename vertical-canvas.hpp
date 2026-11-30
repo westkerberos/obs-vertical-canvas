@@ -167,6 +167,7 @@ private:
 	QPushButton *replayEnableButton;
 	QCheckBox *replayEnable;
 	QLabel *statusLabel;
+	QString streamStatusMessage;
 	QTimer replayStatusResetTimer;
 	QTimer recordDurationTimer;
 	QPushButton *streamButton;
@@ -414,6 +415,7 @@ private slots:
 	void OnReplaySaved();
 	void OnStreamStart();
 	void OnStreamStop(int code, QString last_error, QString stream_server, QString stream_key);
+	void OnTikTokLandscapeFailure(obs_output_t *output, const QString &message);
 	void OnReplayBufferStart();
 	void OnReplayBufferStop(int code, QString last_error);
 	void SwitchScene(const QString &scene_name, bool transition = true);

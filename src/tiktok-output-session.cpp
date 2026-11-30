@@ -4,6 +4,7 @@
 #include "tiktok-native/request_cancellation.hpp"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -19,8 +20,20 @@
 #include <future>
 #include <utility>
 #include <cstring>
+#include <vector>
+#include <util/platform.h>
 
 namespace {
+struct DeferredTikTokLandscapeResources {
+    obs_output_t *output = nullptr;
+    obs_service_t *service = nullptr;
+    std::vector<obs_encoder_t *> encoders;
+};
+
+// Do not free a secondary RTMP output or the encoders it consumes while OBS
+// still reports it active. These references intentionally survive to process exit.
+auto *deferred_tiktok_landscape_resources = new std::vector<DeferredTikTokLandscapeResources>();
+
 class TikTokLayoutScene {
     obs_canvas_t *canvas_ = nullptr;
     obs_scene_t *wrapper_ = nullptr;
@@ -130,6 +143,15 @@ static QString TikTokEndpointHost(const std::string &server)
     const QUrl url(QString::fromStdString(server));
     const QString host = url.host();
     return host.isEmpty() ? QStringLiteral("<unparsed>") : host;
+}
+
+static QString TikTokKeyFingerprint(const std::string &key)
+{
+    if (key.empty())
+        return QStringLiteral("missing");
+    const QByteArray digest = QCryptographicHash::hash(
+        QByteArray::fromStdString(key), QCryptographicHash::Sha256).toHex().left(12);
+    return QString::fromLatin1(digest);
 }
 
 static void LogTikTokEncoder(const char *feed, const char *kind, obs_encoder_t *encoder)
@@ -247,14 +269,67 @@ struct TikTokOutputSession::DualFeedState {
     obs_service_t *landscapeService = nullptr;
     std::atomic_bool stopping{false};
     bool stopConnected = false;
+    bool reconnectConnected = false;
+    bool reconnectSuccessConnected = false;
+    bool landscapeFailed = false;
+    std::atomic_bool landscapeStopObserved{false};
+    int quickReconnects = 0;
+    std::chrono::steady_clock::time_point reconnectWindowStartedAt{};
+    std::string landscapeServer;
+    std::string landscapeKey;
+    std::function<void(const QString &)> landscapeFailureCallback;
+    QTimer reconnectDispatcher;
+    static constexpr int kMaxQuickReconnects = 3;
+    static constexpr auto kQuickReconnectWindow = std::chrono::seconds(20);
 
     ~DualFeedState()
     {
         stopping = true;
-        if (landscapeOutput && stopConnected)
-            signal_handler_disconnect(obs_output_get_signal_handler(landscapeOutput), "stop", LandscapeStopped, this);
-        if (landscapeOutput && obs_output_active(landscapeOutput))
+        if (landscapeOutput) {
+            auto *handler = obs_output_get_signal_handler(landscapeOutput);
+            if (stopConnected)
+                signal_handler_disconnect(handler, "stop", LandscapeStopped, this);
+            if (reconnectConnected)
+                signal_handler_disconnect(handler, "reconnect", LandscapeReconnect, this);
+            if (reconnectSuccessConnected)
+                signal_handler_disconnect(handler, "reconnect_success", LandscapeReconnectSuccess, this);
+        }
+        if (landscapeOutput && obs_output_active(landscapeOutput)) {
             obs_output_force_stop(landscapeOutput);
+            // force_stop is asynchronous. Keep the service, output and every
+            // encoder reference until OBS confirms that the landscape feed has
+            // detached from the shared Main Canvas encoders.
+            for (int wait = 0; wait < 1000 && obs_output_active(landscapeOutput); ++wait)
+                os_sleep_ms(10);
+        }
+        if (landscapeOutput && obs_output_active(landscapeOutput)) {
+            blog(LOG_ERROR,
+                "[Vertical Canvas] TikTok landscape output remained active after 10 seconds; preserving its output, service and encoder references until process exit");
+            DeferredTikTokLandscapeResources resources;
+            resources.output = landscapeOutput;
+            resources.service = landscapeService;
+            for (auto encoder : {portraitVideo, landscapeVideo}) {
+                if (encoder)
+                    resources.encoders.push_back(encoder);
+            }
+            if (sharedAudio) {
+                resources.encoders.push_back(sharedAudio);
+            } else {
+                if (portraitAudio)
+                    resources.encoders.push_back(portraitAudio);
+                if (landscapeAudio)
+                    resources.encoders.push_back(landscapeAudio);
+            }
+            deferred_tiktok_landscape_resources->push_back(std::move(resources));
+            landscapeOutput = nullptr;
+            landscapeService = nullptr;
+            portraitVideo = nullptr;
+            landscapeVideo = nullptr;
+            portraitAudio = nullptr;
+            landscapeAudio = nullptr;
+            sharedAudio = nullptr;
+            return;
+        }
         if (landscapeOutput)
             obs_output_release(landscapeOutput);
         if (landscapeService)
@@ -272,12 +347,88 @@ struct TikTokOutputSession::DualFeedState {
         }
     }
 
+    static void LandscapeReconnect(void *opaque, calldata_t *data)
+    {
+        UNUSED_PARAMETER(data);
+        auto state = static_cast<DualFeedState *>(opaque);
+        if (!state || state->stopping.load(std::memory_order_acquire))
+            return;
+
+        const auto eventAt = std::chrono::steady_clock::now();
+        QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, eventAt] {
+            if (!state || state->stopping.load(std::memory_order_acquire) ||
+                state->landscapeFailed || !state->landscapeOutput)
+                return;
+
+            const bool newWindow = state->reconnectWindowStartedAt.time_since_epoch().count() == 0 ||
+                eventAt - state->reconnectWindowStartedAt > state->kQuickReconnectWindow;
+            if (newWindow) {
+                state->reconnectWindowStartedAt = eventAt;
+                state->quickReconnects = 1;
+            } else {
+                ++state->quickReconnects;
+            }
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                eventAt - state->reconnectWindowStartedAt).count();
+
+            blog(LOG_WARNING,
+                "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect quick_reconnects=%d limit=%d elapsed_ms=%lld window_ms=%lld",
+                state->quickReconnects, state->kMaxQuickReconnects,
+                static_cast<long long>(elapsedMs),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    state->kQuickReconnectWindow).count()));
+
+            if (state->quickReconnects < state->kMaxQuickReconnects)
+                return;
+
+            state->landscapeFailed = true;
+            const QString message = QString(
+                "TikTok Landscape failed after %1 rapid reconnect attempts. Portrait remains live. "
+                "Retry Landscape from the Vertical Canvas stream menu; the retry will reuse the endpoint and key "
+                "assigned by TikTok to this LIVE session.")
+                .arg(state->kMaxQuickReconnects);
+            const QByteArray messageUtf8 = message.toUtf8();
+            obs_output_set_last_error(state->landscapeOutput, messageUtf8.constData());
+            blog(LOG_ERROR, "[Vertical Canvas] TikTok landscape marked failed after %d rapid reconnects; stopping only the Landscape transport",
+                state->quickReconnects);
+            if (state->landscapeFailureCallback)
+                state->landscapeFailureCallback(message);
+
+            // Run on the Qt/OBS UI thread, never from the RTMP worker callback.
+            // The primary Portrait output and TikTok LIVE session remain active.
+            if (obs_output_active(state->landscapeOutput))
+                obs_output_force_stop(state->landscapeOutput);
+        }, Qt::QueuedConnection);
+    }
+
+    static void LandscapeReconnectSuccess(void *opaque, calldata_t *data)
+    {
+        UNUSED_PARAMETER(data);
+        auto state = static_cast<DualFeedState *>(opaque);
+        if (!state || state->stopping.load(std::memory_order_acquire))
+            return;
+
+        const auto eventAt = std::chrono::steady_clock::now();
+        QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, eventAt] {
+            if (!state || state->stopping.load(std::memory_order_acquire) || state->landscapeFailed)
+                return;
+            const auto windowElapsedMs = state->reconnectWindowStartedAt.time_since_epoch().count() == 0
+                ? -1LL
+                : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    eventAt - state->reconnectWindowStartedAt).count());
+            blog(LOG_INFO,
+                "[Vertical Canvas] TikTok landscape reconnect diagnostic: event=reconnect_success quick_reconnects=%d window_elapsed_ms=%lld",
+                state->quickReconnects, windowElapsedMs);
+        }, Qt::QueuedConnection);
+    }
+
     static void LandscapeStopped(void *opaque, calldata_t *data)
     {
         auto state = static_cast<DualFeedState *>(opaque);
         if (!state || state->stopping)
             return;
 
+        state->landscapeStopObserved.store(true, std::memory_order_release);
         const int code = static_cast<int>(calldata_int(data, "code"));
         const char *detail = state->landscapeOutput ? obs_output_get_last_error(state->landscapeOutput) : nullptr;
         const QString message = detail && *detail ? QString::fromUtf8(detail)
@@ -294,6 +445,26 @@ struct TikTokOutputSession::DualFeedState {
         blog(LOG_WARNING,
              "[Vertical Canvas] TikTok landscape feed stopped (OBS code %d); keeping portrait feed active: %s",
              code, messageUtf8.constData());
+
+        // A transport can stop without a reconnect event (for example, after a
+        // terminal RTMP error). Surface that as a Landscape-only failure too.
+        // Defer all state/UI work off the OBS output callback thread.
+        QMetaObject::invokeMethod(&state->reconnectDispatcher, [state, code, message] {
+            if (!state || state->stopping.load(std::memory_order_acquire) ||
+                state->landscapeFailed || !state->primaryOutput ||
+                !obs_output_active(state->primaryOutput))
+                return;
+
+            state->landscapeFailed = true;
+            const QByteArray detail = message.toUtf8();
+            if (state->landscapeOutput)
+                obs_output_set_last_error(state->landscapeOutput, detail.constData());
+            blog(LOG_ERROR,
+                "[Vertical Canvas] TikTok landscape entered a stopped state (OBS code %d); Portrait remains live and Landscape can be retried",
+                code);
+            if (state->landscapeFailureCallback)
+                state->landscapeFailureCallback(message);
+        }, Qt::QueuedConnection);
     }
 
     bool Create(const TikTokOutputConfig &config, obs_output_t *primary, QString *error)
@@ -327,6 +498,18 @@ struct TikTokOutputSession::DualFeedState {
             auto mainAudio = obs_output_get_audio_encoder(mainOutput, 0);
             landscapeVideo = mainVideo ? obs_encoder_get_ref(mainVideo) : nullptr;
             landscapeAudio = mainAudio ? obs_encoder_get_ref(mainAudio) : nullptr;
+            const char *mainOutputName = obs_output_get_name(mainOutput);
+            const char *mainOutputId = obs_output_get_id(mainOutput);
+            const char *mainVideoName = mainVideo ? obs_encoder_get_name(mainVideo) : nullptr;
+            const char *mainVideoCodec = mainVideo ? obs_encoder_get_codec(mainVideo) : nullptr;
+            const char *mainAudioName = mainAudio ? obs_encoder_get_name(mainAudio) : nullptr;
+            blog(LOG_INFO,
+                "[Vertical Canvas] TikTok Landscape source binding: output='%s' id='%s' active=%s video_encoder='%s' codec='%s' size=%ux%u audio_encoder='%s' video_ptr=%p audio_ptr=%p",
+                mainOutputName ? mainOutputName : "(unknown)", mainOutputId ? mainOutputId : "(unknown)",
+                obs_output_active(mainOutput) ? "true" : "false",
+                mainVideoName ? mainVideoName : "(missing)", mainVideoCodec ? mainVideoCodec : "(unknown)",
+                mainVideo ? obs_encoder_get_width(mainVideo) : 0, mainVideo ? obs_encoder_get_height(mainVideo) : 0,
+                mainAudioName ? mainAudioName : "(missing)", static_cast<void *>(mainVideo), static_cast<void *>(mainAudio));
             obs_output_release(mainOutput);
             if (!landscapeVideo || !landscapeAudio) {
                 *error = "OBS Main Canvas does not have both video and audio encoders assigned. Start the horizontal stream first, then retry TikTok Dual LIVE.";
@@ -363,28 +546,34 @@ struct TikTokOutputSession::DualFeedState {
                     return false;
             }
 
-            auto oldVideo = obs_output_get_video_encoder(primaryOutput);
+            // obs_output_get_*_encoder() returns borrowed pointers. The setters
+            // release the output's previous encoder reference themselves.
             obs_output_set_video_encoder(primaryOutput, portraitVideo);
-            if (oldVideo)
-                obs_encoder_release(oldVideo);
-            auto oldAudio = obs_output_get_audio_encoder(primaryOutput, 0);
             obs_output_set_audio_encoder(primaryOutput, portraitAudio, 0);
-            if (oldAudio)
-                obs_encoder_release(oldAudio);
         }
 
         // Diagnostic-only snapshot of the exact encoders assigned to each TikTok feed.
-        // This logs encoder metadata and pointer identity, never stream keys or credentials.
+        // OBS output encoder getters return borrowed pointers; read them synchronously
+        // while primaryOutput remains alive and never release them.
         auto portraitVideoForLog = obs_output_get_video_encoder(primaryOutput);
         auto portraitAudioForLog = obs_output_get_audio_encoder(primaryOutput, 0);
         LogTikTokEncoder("portrait", "video", portraitVideoForLog);
         LogTikTokEncoder("portrait", "audio", portraitAudioForLog);
-        if (portraitVideoForLog)
-            obs_encoder_release(portraitVideoForLog);
-        if (portraitAudioForLog)
-            obs_encoder_release(portraitAudioForLog);
         LogTikTokEncoder("landscape", "video", landscapeVideo);
         LogTikTokEncoder("landscape", "audio", landscapeAudio);
+        const char *portraitOutputName = obs_output_get_name(primaryOutput);
+        const char *portraitOutputId = obs_output_get_id(primaryOutput);
+        blog(LOG_INFO,
+            "[Vertical Canvas] TikTok primary output prepared: name='%s' id='%s' active=%s",
+            portraitOutputName ? portraitOutputName : "(unknown)",
+            portraitOutputId ? portraitOutputId : "(unknown)",
+            obs_output_active(primaryOutput) ? "true" : "false");
+        const char *landscapeCodec = landscapeVideo ? obs_encoder_get_codec(landscapeVideo) : nullptr;
+        if (landscapeCodec && strcmp(landscapeCodec, "hevc") == 0) {
+            blog(LOG_INFO,
+                "[Vertical Canvas] TikTok landscape is reusing the configured HEVC Main Canvas encoder (%ux%u); no encoder substitution will be made.",
+                obs_encoder_get_width(landscapeVideo), obs_encoder_get_height(landscapeVideo));
+        }
 
         OBSDataAutoRelease outputSettings = obs_output_get_settings(primaryOutput);
         if (!outputSettings)
@@ -399,8 +588,13 @@ struct TikTokOutputSession::DualFeedState {
         obs_output_set_audio_encoder(landscapeOutput, landscapeAudio, 0);
         obs_output_set_service(landscapeOutput, landscapeService);
         obs_output_set_reconnect_settings(landscapeOutput, 5, 2);
-        signal_handler_connect(obs_output_get_signal_handler(landscapeOutput), "stop", LandscapeStopped, this);
+        auto *landscapeHandler = obs_output_get_signal_handler(landscapeOutput);
+        signal_handler_connect(landscapeHandler, "stop", LandscapeStopped, this);
+        signal_handler_connect(landscapeHandler, "reconnect", LandscapeReconnect, this);
+        signal_handler_connect(landscapeHandler, "reconnect_success", LandscapeReconnectSuccess, this);
         stopConnected = true;
+        reconnectConnected = true;
+        reconnectSuccessConnected = true;
         return true;
     }
 
@@ -410,14 +604,117 @@ struct TikTokOutputSession::DualFeedState {
             *error = "TikTok did not return a valid landscape RTMP endpoint.";
             return false;
         }
+        landscapeServer = server;
+        landscapeKey = key;
+        landscapeFailed = false;
+        landscapeStopObserved.store(false, std::memory_order_release);
+        quickReconnects = 0;
+        reconnectWindowStartedAt = {};
         OBSDataAutoRelease settings = obs_service_get_settings(landscapeService);
         obs_data_set_string(settings, "server", server.c_str());
         obs_data_set_string(settings, "key", key.c_str());
         obs_data_set_string(settings, "bearer_token", key.c_str());
         obs_service_update(landscapeService, settings);
-        if (!obs_output_start(landscapeOutput)) {
-            const char *last = obs_output_get_last_error(landscapeOutput);
+        const QString endpointHost = TikTokEndpointHost(server);
+        const QByteArray endpointHostUtf8 = endpointHost.toUtf8();
+        const QByteArray keyFingerprint = TikTokKeyFingerprint(key).toUtf8();
+        blog(LOG_INFO,
+            "[Vertical Canvas] TikTok landscape start request: host='%s' key_sha256_12='%s' video_codec='%s' size=%ux%u audio_codec='%s'",
+            endpointHostUtf8.constData(), keyFingerprint.constData(),
+            landscapeVideo && obs_encoder_get_codec(landscapeVideo) ? obs_encoder_get_codec(landscapeVideo) : "(unknown)",
+            landscapeVideo ? obs_encoder_get_width(landscapeVideo) : 0,
+            landscapeVideo ? obs_encoder_get_height(landscapeVideo) : 0,
+            landscapeAudio && obs_encoder_get_codec(landscapeAudio) ? obs_encoder_get_codec(landscapeAudio) : "(unknown)");
+        const bool started = obs_output_start(landscapeOutput);
+        const char *last = obs_output_get_last_error(landscapeOutput);
+        blog(started ? LOG_INFO : LOG_ERROR,
+            "[Vertical Canvas] TikTok landscape output start result: name='%s' started=%s active=%s last_error='%s'",
+            obs_output_get_name(landscapeOutput) ? obs_output_get_name(landscapeOutput) : "(unknown)",
+            started ? "true" : "false", obs_output_active(landscapeOutput) ? "true" : "false",
+            last && *last ? last : "(empty)");
+        if (!started) {
             *error = last && *last ? QString::fromUtf8(last) : QString("Could not start the TikTok landscape feed.");
+            return false;
+        }
+        return true;
+    }
+
+    void PrimaryStarted()
+    {
+        // Landscape is started during preparation, before the Portrait output.
+        // Only treat it as failed when OBS actually emitted its terminal stop
+        // signal during that startup handoff. An inactive output can simply be
+        // in the middle of its asynchronous initial RTMP connection.
+        if (stopping.load(std::memory_order_acquire) || landscapeFailed ||
+            !landscapeOutput || !landscapeStopObserved.load(std::memory_order_acquire))
+            return;
+
+        landscapeFailed = true;
+        const QString message = QStringLiteral(
+            "TikTok Landscape stopped before Portrait became active. Portrait remains live. "
+            "Retry Landscape from the Vertical Canvas stream menu using the current LIVE session endpoint.");
+        const QByteArray detail = message.toUtf8();
+        obs_output_set_last_error(landscapeOutput, detail.constData());
+        blog(LOG_ERROR,
+            "[Vertical Canvas] TikTok landscape was already stopped when the Portrait output became active; preserving Portrait and exposing manual retry");
+        if (landscapeFailureCallback)
+            landscapeFailureCallback(message);
+    }
+
+    bool LandscapeRetryAvailable() const
+    {
+        return landscapeFailed && landscapeOutput && !stopping.load(std::memory_order_acquire) &&
+            !obs_output_active(landscapeOutput);
+    }
+
+    bool RetryLandscape(QString *error)
+    {
+        if (!landscapeOutput || !landscapeService || stopping.load(std::memory_order_acquire)) {
+            if (error)
+                *error = "TikTok Landscape is no longer available for retry.";
+            return false;
+        }
+        if (!landscapeFailed) {
+            if (error)
+                *error = "TikTok Landscape is not in a failed state.";
+            return false;
+        }
+        if (obs_output_active(landscapeOutput)) {
+            if (error)
+                *error = "TikTok Landscape is still stopping. Open the stream menu again in a moment.";
+            return false;
+        }
+        if (landscapeServer.empty() || landscapeKey.empty()) {
+            if (error)
+                *error = "The current TikTok Landscape endpoint is unavailable; start a new LIVE session.";
+            return false;
+        }
+
+        OBSDataAutoRelease settings = obs_service_get_settings(landscapeService);
+        obs_data_set_string(settings, "server", landscapeServer.c_str());
+        obs_data_set_string(settings, "key", landscapeKey.c_str());
+        obs_data_set_string(settings, "bearer_token", landscapeKey.c_str());
+        obs_service_update(landscapeService, settings);
+
+        landscapeFailed = false;
+        landscapeStopObserved.store(false, std::memory_order_release);
+        quickReconnects = 0;
+        reconnectWindowStartedAt = {};
+        obs_output_set_last_error(landscapeOutput, "");
+        const bool started = obs_output_start(landscapeOutput);
+        const char *detail = obs_output_get_last_error(landscapeOutput);
+        const QString endpointHost = TikTokEndpointHost(landscapeServer);
+        const QByteArray hostUtf8 = endpointHost.toUtf8();
+        const QByteArray fingerprint = TikTokKeyFingerprint(landscapeKey).toUtf8();
+        blog(started ? LOG_INFO : LOG_ERROR,
+            "[Vertical Canvas] TikTok landscape manual retry: started=%s host='%s' key_sha256_12='%s' endpoint_source=current_session_api_pair",
+            started ? "true" : "false", hostUtf8.constData(), fingerprint.constData());
+
+        if (!started) {
+            landscapeFailed = true;
+            if (error)
+                *error = detail && *detail ? QString::fromUtf8(detail)
+                    : QString("OBS could not restart the TikTok Landscape transport.");
             return false;
         }
         return true;
@@ -426,9 +723,20 @@ struct TikTokOutputSession::DualFeedState {
     void Stop()
     {
         stopping = true;
-        if (landscapeOutput && stopConnected) {
-            signal_handler_disconnect(obs_output_get_signal_handler(landscapeOutput), "stop", LandscapeStopped, this);
-            stopConnected = false;
+        if (landscapeOutput) {
+            auto *handler = obs_output_get_signal_handler(landscapeOutput);
+            if (stopConnected) {
+                signal_handler_disconnect(handler, "stop", LandscapeStopped, this);
+                stopConnected = false;
+            }
+            if (reconnectConnected) {
+                signal_handler_disconnect(handler, "reconnect", LandscapeReconnect, this);
+                reconnectConnected = false;
+            }
+            if (reconnectSuccessConnected) {
+                signal_handler_disconnect(handler, "reconnect_success", LandscapeReconnectSuccess, this);
+                reconnectSuccessConnected = false;
+            }
         }
         if (landscapeOutput && obs_output_active(landscapeOutput))
             obs_output_force_stop(landscapeOutput);
@@ -443,7 +751,8 @@ TikTokOutputSession::~TikTokOutputSession()
 }
 
 bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *output,
-    std::function<void(const QJsonObject &)> saveDevices)
+    std::function<void(const QJsonObject &)> saveDevices,
+    std::function<void(const QString &)> landscapeFailure)
 {
     error_.clear();
     server_.clear();
@@ -524,6 +833,7 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
             return false;
         }
         dual_ = std::make_unique<DualFeedState>();
+        dual_->landscapeFailureCallback = std::move(landscapeFailure);
         QString layoutError;
         if (!dual_->Create(studioConfig, output, &layoutError)) {
             error_ = layoutError;
@@ -539,17 +849,28 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
         }
         server_ = liveStudio_->Server(false);
         key_ = liveStudio_->Key(false);
-        const std::string landscapeServer = liveStudio_->Server(true);
+        const std::string landscapeApiServer = liveStudio_->Server(true);
         const std::string landscapeKey = liveStudio_->Key(true);
+
+        // Keep TikTok's server/key pairs exactly as returned by its LIVE API.
+        // Do not route one feed's distinct key to the other feed's ingest host.
+        const std::string landscapeServer = landscapeApiServer;
         const QString portraitHost = TikTokEndpointHost(server_);
-        const QString landscapeHost = TikTokEndpointHost(landscapeServer);
+        const QString landscapeApiHost = TikTokEndpointHost(landscapeApiServer);
+        const QString landscapeSelectedHost = TikTokEndpointHost(landscapeServer);
         const QByteArray portraitHostUtf8 = portraitHost.toUtf8();
-        const QByteArray landscapeHostUtf8 = landscapeHost.toUtf8();
+        const QByteArray landscapeApiHostUtf8 = landscapeApiHost.toUtf8();
+        const QByteArray landscapeSelectedHostUtf8 = landscapeSelectedHost.toUtf8();
+        const QByteArray portraitKeyFingerprint = TikTokKeyFingerprint(key_).toUtf8();
+        const QByteArray landscapeKeyFingerprint = TikTokKeyFingerprint(landscapeKey).toUtf8();
+        const bool hostsMatch = portraitHost == landscapeSelectedHost;
+        const bool keysMatch = key_ == landscapeKey;
         blog(LOG_INFO,
-            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_host='%s' portrait_key=%s landscape_key=%s",
-            portraitHostUtf8.constData(), landscapeHostUtf8.constData(),
-            key_.empty() ? "missing" : "present", landscapeKey.empty() ? "missing" : "present");
-        if (server_.empty() || key_.empty() ||
+            "[Vertical Canvas] TikTok Dual LIVE endpoint diagnostic: portrait_host='%s' landscape_api_host='%s' landscape_selected_host='%s' hosts_match=%s portrait_key_sha256_12='%s' landscape_key_sha256_12='%s' keys_match=%s",
+            portraitHostUtf8.constData(), landscapeApiHostUtf8.constData(), landscapeSelectedHostUtf8.constData(),
+            hostsMatch ? "true" : "false", portraitKeyFingerprint.constData(),
+            landscapeKeyFingerprint.constData(), keysMatch ? "true" : "false");
+        if (server_.empty() || key_.empty() || landscapeApiServer.empty() || landscapeKey.empty() ||
             !dual_->StartLandscape(landscapeServer, landscapeKey, &layoutError)) {
             error_ = !layoutError.isEmpty() ? layoutError : QString("TikTok did not return both RTMP feed endpoints.");
             Stop();
@@ -572,10 +893,32 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
     return true;
 }
 
+bool TikTokOutputSession::LandscapeFailed() const
+{
+    return dual_ && dual_->landscapeFailed;
+}
+
+bool TikTokOutputSession::LandscapeRetryAvailable() const
+{
+    return dual_ && dual_->LandscapeRetryAvailable();
+}
+
+bool TikTokOutputSession::RetryLandscape(QString *error)
+{
+    if (!dual_) {
+        if (error)
+            *error = "This TikTok output does not have a Dual LIVE Landscape transport.";
+        return false;
+    }
+    return dual_->RetryLandscape(error);
+}
+
 void TikTokOutputSession::ConfirmStarted()
 {
     if (liveStudio_)
         liveStudio_->ConfirmStarted();
+    if (dual_)
+        dual_->PrimaryStarted();
 }
 
 void TikTokOutputSession::CancelPreparation()
