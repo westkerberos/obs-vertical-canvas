@@ -687,17 +687,22 @@ void log_rtmp_url_candidates(const QJsonValue &value, const QString &fieldPath, 
 		return;
 
 	const QString candidate = value.toString().trimmed();
-	if (!candidate.startsWith(QStringLiteral("rtmp://"), Qt::CaseInsensitive) &&
-		!candidate.startsWith(QStringLiteral("rtmps://"), Qt::CaseInsensitive))
+	const QUrl url(candidate);
+	const QString scheme = url.scheme().toLower();
+	// TikTok may return ByteDance transports alongside the plain RTMP fallback.
+	// Log their scheme and host for diagnosis only; this does not select or use them.
+	if (scheme != QStringLiteral("rtmp") && scheme != QStringLiteral("rtmps") &&
+		scheme != QStringLiteral("rtmpq") && scheme != QStringLiteral("rtm"))
 		return;
 
-	const QUrl url(candidate);
 	const QString host = url.host();
 	const QByteArray fieldUtf8 = fieldPath.toUtf8();
+	const QByteArray schemeUtf8 = scheme.toUtf8();
 	const QByteArray hostUtf8 = host.toUtf8();
 	blog(LOG_INFO,
-		"[Vertical Canvas] TikTok RTMP URL candidate: field='%s' host='%s' valid=%s",
-		fieldUtf8.constData(), host.isEmpty() ? "(unresolved)" : hostUtf8.constData(),
+		"[Vertical Canvas] TikTok push URL candidate: field='%s' scheme='%s' host='%s' valid=%s",
+		fieldUtf8.constData(), schemeUtf8.constData(),
+		host.isEmpty() ? "(unresolved)" : hostUtf8.constData(),
 		url.isValid() && !host.isEmpty() ? "true" : "false");
 }
 
