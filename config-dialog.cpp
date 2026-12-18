@@ -1935,3 +1935,4 @@ void OBSBasicSettings::RefreshProperties(std::map<obs_property_t *, QWidget *> *
 		}
 	}
 }
+

@@ -533,3 +533,4 @@ public:
 
 	bool operator<(const QListWidgetItem &other) const override;
 };
+

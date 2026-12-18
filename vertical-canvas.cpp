@@ -6441,8 +6441,9 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder(bool allow_ebc_encoder_reuse)
 						auto enc = obs_output_get_video_encoder2(streaming_output, idx);
 						if (enc && obs_encoder_active(enc) &&
 						    obs_encoder_video(enc) == obs_canvas_get_video(canvas)) {
+							video_encoder = obs_encoder_get_ref(enc);
 							obs_output_release(streaming_output);
-							return obs_encoder_get_ref(enc);
+							return video_encoder;
 						}
 					}
 					obs_output_release(streaming_output);
@@ -6618,8 +6619,10 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 		video_encoder = obs_video_encoder_create(enc_id, "vertical_canvas_record_video_encoder", nullptr, nullptr);
 	}
 
-	obs_encoder_update(video_encoder, settings);
-	obs_data_release(settings);
+	if (settings) {
+		obs_encoder_update(video_encoder, settings);
+		obs_data_release(settings);
+	}
 
 	if (!record_advanced_settings) {
 		obs_output_t *main_output = obs_frontend_get_replay_buffer_output();
@@ -10037,3 +10040,4 @@ bool SceneListWidgetItem::operator<(const QListWidgetItem &other) const
 	}
 	return QListWidgetItem::operator<(other);
 }
+
