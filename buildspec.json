@@ -1,7 +1,7 @@
 {
     "dependencies": {
         "obs-studio": {
-            "version": "1.6.9",
+            "version": "33.0.3",
             "baseUrl": "https://github.com/obsproject/obs-studio/releases/download/33.0.3",
             "label": "OBS sources",
             "hashes": {
@@ -38,7 +38,7 @@
     },
     "name": "vertical-canvas",
     "displayName": "Vertical",
-    "version": "1.6.8",
+    "version": "1.6.9",
     "author": "Aitum",
     "website": "https://aitum.tv",
     "email": "support@aitum.tv",
