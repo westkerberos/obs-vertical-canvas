@@ -6,6 +6,12 @@
 **Target host:** OBS Studio 33.0.3 · Windows x64  
 **Purpose:** Single operational and engineering reference for the complete WEST Gaming OBS stack. Use this document before changing OBS, either Aitum plugin, DirectShow, DroidCam or the build dependencies.
 
+## Supported host platform and architecture
+
+The user's system is **64-bit Windows (x64)**. WEST Gaming's only target for this deployment is Windows x64 with OBS Studio 33.0.3. Build, package and runtime-validate the plugins only for Windows x64.
+
+Do not build, package, test or investigate Win32/x86, Windows ARM/ARM64, Linux (any architecture), or macOS (any architecture). Those targets are outside this deployment's scope. CI may use a non-Windows runner for lightweight orchestration or formatting only; it must not produce another platform's plugin artifacts. Keep windowsOnly: true in every workflow caller and keep Windows x64 as the default in reusable workflows.
+
 > A successful compile proves only that the source built. It does not prove Twitch EBC negotiation, encoder identity/reuse, TikTok authentication/media delivery, Dual LIVE, or the native MJPEG recorder works at runtime. Keep a backup and validate the paired stack before replacing a working OBS installation.
 
 ## 1. Inventory and version matrix
