@@ -1,14 +1,35 @@
 # WEST Gaming Streaming Stack — Source of Truth
 
-**Status date:** 2026-11-28  
+**Status date:** 2026-12-22  
 **Vertical Canvas integration merge:** `8c64a52994fd10fbc2414ea7bf98e7ee02975f42` ([PR #6 merged](https://github.com/westkerberos/obs-vertical-canvas/pull/6))  
 **Multistream integration merge:** `6d4c0922f60ddd0012778c69dc7584a0cef55d15` ([PR #2 merged](https://github.com/westkerberos/obs-aitum-multistream/pull/2))  
 **Target host:** OBS Studio 33.0.3 · Windows x64  
 **Purpose:** Single operational and engineering reference for the complete WEST Gaming OBS stack. Use this document before changing OBS, either Aitum plugin, DirectShow, DroidCam or the build dependencies.
 
+## Supported host platform and architecture
+
+The user's system is **64-bit Windows (x64)**. WEST Gaming's only target for this deployment is Windows x64 with OBS Studio 33.0.3. Build, package and runtime-validate the plugins only for Windows x64.
+
+Do not build, package, test or investigate Win32/x86, Windows ARM/ARM64, Linux (any architecture), or macOS (any architecture). Those targets are outside this deployment's scope. CI may use a non-Windows runner for lightweight orchestration or formatting only; it must not produce another platform's plugin artifacts. Keep windowsOnly: true in every workflow caller and keep Windows x64 as the default in reusable workflows.
+
 > A successful compile proves only that the source built. It does not prove Twitch EBC negotiation, encoder identity/reuse, TikTok authentication/media delivery, Dual LIVE, or the native MJPEG recorder works at runtime. Keep a backup and validate the paired stack before replacing a working OBS installation.
 
-## 1. Inventory and version matrix
+## Current paired testing candidate — 22 December 2026
+
+These are **private engineering/test candidates, not merged releases**. Previous ZIPs from the earlier, now-replaced commits are obsolete and must not be installed.
+
+| Component | Candidate scope | Branch / HEAD | Windows x64 CI | Artifact |
+|---|---|---|---|---|
+| WEST Vertical Canvas | Aitum 1.6.9 build target; established TikTok runtime restored from WEST main; separate Instagram EBC route | [PR #17](https://github.com/westkerberos/obs-vertical-canvas/pull/17), `integration/west-vertical-1.6.9`, `75db1216ac062425681128f3d2af01639ddd4c95` | [Run #51167072882](https://github.com/westkerberos/obs-vertical-canvas/actions/runs/51167072882) — in progress | Pending |
+| WEST Aitum Multistream | Aitum 1.1.0; Instagram editor and restored native Vertical TikTok editor | [PR #7](https://github.com/westkerberos/obs-aitum-multistream/pull/7), `integration/west-multistream-1.1.0`, `5467434c19438b93385bec08805d75d7acd2214a` | [Run #51166478217](https://github.com/westkerberos/obs-aitum-multistream/actions/runs/51166478217) — passed | `aitum-multistream-1.1.0-windows-x64-b1d7ddae1` · artifact ID `17590709900` · outer ZIP SHA-256 `eea6b42f8dd3b04cb8855ce1e34e6479e0f71bcb83310b2f6f4d52770c7b734b` |
+
+The candidate pair targets **OBS Studio 33.0.3 / Windows x64**. Do not use artifacts from earlier commits; use only artifacts generated from the heads shown above after the Vertical Windows job passes.
+
+TikTok preservation is deliberate: `vertical-canvas.hpp`, `multi-canvas-source.c`, `src/tiktok-output-session.cpp/.h`, `src/tiktok-live-session.cpp`, `src/tiktok-native/live_client.cpp`, `src/tiktok-native/sei_metadata.cpp` and `docs/TIKTOK-LIVE.md` match WEST `main` byte-for-byte. `vertical-canvas.cpp` is based on WEST `main` with Instagram-only EBC lookup/routing and settings persistence added. No experimental TikTok reconnect guard, automatic Landscape retry, packet-signing refactor or new TikTok failure-state logic is included. In Multistream, vertical TikTok creation/editing is routed through `WizardInfoVerticalTikTok()`; the Main Canvas generic RTMP page is unchanged.
+
+**Runtime status: not validated on the user's OBS installation.** Live Twitch/YouTube/Instagram/TikTok sessions, repeated start/stop, OBS close/reopen, and fault-isolation tests remain pending. Both PRs stay open as drafts; do not replace the working installation or call these production-ready because CI is green.
+
+## 1. Last merged baseline and version matrix
 
 | Component | Current version / source | Official upstream status | Current evidence |
 |---|---|---|---|

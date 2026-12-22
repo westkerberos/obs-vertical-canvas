@@ -1,12 +1,32 @@
 # WEST Gaming OBS — next-chat handoff
 
-**Verified:** 27 November 2026  
+**Verified:** 22 December 2026  
+**User platform:** 64-bit Windows (x64) only — no other OS or architecture is in scope.  
 **Canonical status:** [WEST Gaming Streaming Stack](WEST-GAMING-STREAMING-STACK.md)  
 **Repeatable maintenance procedure:** [UPDATE-PROCEDURE.md](UPDATE-PROCEDURE.md)
 
+## Current paired testing candidate — 22 December 2026
+
+These are **private engineering/test candidates, not merged releases**. Previous ZIPs from the earlier, now-replaced commits are obsolete and must not be installed.
+
+| Component | Candidate scope | Branch / HEAD | Windows x64 CI | Artifact |
+|---|---|---|---|---|
+| WEST Vertical Canvas | Aitum 1.6.9 build target; established TikTok runtime restored from WEST main; separate Instagram EBC route | [PR #17](https://github.com/westkerberos/obs-vertical-canvas/pull/17), `integration/west-vertical-1.6.9`, `75db1216ac062425681128f3d2af01639ddd4c95` | [Run #51167072882](https://github.com/westkerberos/obs-vertical-canvas/actions/runs/51167072882) — in progress | Pending |
+| WEST Aitum Multistream | Aitum 1.1.0; Instagram editor and restored native Vertical TikTok editor | [PR #7](https://github.com/westkerberos/obs-aitum-multistream/pull/7), `integration/west-multistream-1.1.0`, `5467434c19438b93385bec08805d75d7acd2214a` | [Run #51166478217](https://github.com/westkerberos/obs-aitum-multistream/actions/runs/51166478217) — passed | `aitum-multistream-1.1.0-windows-x64-b1d7ddae1` · artifact ID `17590709900` · outer ZIP SHA-256 `eea6b42f8dd3b04cb8855ce1e34e6479e0f71bcb83310b2f6f4d52770c7b734b` |
+
+The candidate pair targets **OBS Studio 33.0.3 / Windows x64**. Do not use artifacts from earlier commits; use only artifacts generated from the heads shown above after the Vertical Windows job passes.
+
+TikTok preservation is deliberate: `vertical-canvas.hpp`, `multi-canvas-source.c`, `src/tiktok-output-session.cpp/.h`, `src/tiktok-live-session.cpp`, `src/tiktok-native/live_client.cpp`, `src/tiktok-native/sei_metadata.cpp` and `docs/TIKTOK-LIVE.md` match WEST `main` byte-for-byte. `vertical-canvas.cpp` is based on WEST `main` with Instagram-only EBC lookup/routing and settings persistence added. No experimental TikTok reconnect guard, automatic Landscape retry, packet-signing refactor or new TikTok failure-state logic is included. In Multistream, vertical TikTok creation/editing is routed through `WizardInfoVerticalTikTok()`; the Main Canvas generic RTMP page is unchanged.
+
+**Runtime status: not validated on the user's OBS installation.** Live Twitch/YouTube/Instagram/TikTok sessions, repeated start/stop, OBS close/reopen, and fault-isolation tests remain pending. Both PRs stay open as drafts; do not replace the working installation or call these production-ready because CI is green.
+
 ## Copy/paste prompt for a new ChatGPT conversation
 
-> Continue maintaining my WEST Gaming OBS stack. Before changing code, read the WEST Gaming Streaming Stack source of truth and UPDATE-PROCEDURE in the WEST Vertical Canvas repository, plus the component-specific build/testing and licensing documents. Check my latest OBS log and the official upstream releases/tags for OBS, Aitum Vertical, Aitum Multistream, OBS DirectShow and DroidCam. Compare upstream changes against our merged WEST main branches. Preserve every existing custom feature and cross-plugin API. Never replace our WEST DLLs with official upstream binaries. Update both Aitum forks as a matched pair, update the OBS win-dshow patch against the exact OBS tag, build Windows x64, verify artifacts and hashes, update all documentation, and merge only after code review and CI. Distinguish compile success from runtime proof and report any tests still pending. Do not silently change encoder settings, output behavior, stream order, TikTok methods, camera capture or saved profiles.
+> Continue maintaining my WEST Gaming OBS stack. Before changing code, read the WEST Gaming Streaming Stack source of truth and UPDATE-PROCEDURE in the WEST Vertical Canvas repository, plus the component-specific build/testing and licensing documents. Check my latest OBS log and the official upstream releases/tags for OBS, Aitum Vertical, Aitum Multistream, OBS DirectShow and DroidCam. Compare upstream changes against our merged WEST main branches. Preserve every existing custom feature and cross-plugin API. Never replace our WEST DLLs with official upstream binaries. Update both Aitum forks as a matched pair, update the OBS win-dshow patch against the exact OBS tag, build only Windows x64 (never Win32/x86, ARM/ARM64, Linux or macOS), verify the Windows artifacts and hashes, update all documentation, and merge only after code review and CI. Distinguish compile success from runtime proof and report any tests still pending. Do not silently change encoder settings, output behavior, stream order, TikTok methods, camera capture or saved profiles.
+
+## Build-target rule
+
+The user operates **64-bit Windows (x64)**. Treat Windows x64 as the sole supported target for every build, package, runtime test and deliverable. Do not launch or spend time on Linux, macOS, Windows 32-bit, ARM or ARM64 builds. Reusable GitHub Actions workflows default to windowsOnly: true; manual dispatch must also pass windowsOnly: true. An auxiliary runner used for orchestration/metadata is not permission to build another platform.
 
 ## Current component inventory
 

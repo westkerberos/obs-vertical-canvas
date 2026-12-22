@@ -1,6 +1,8 @@
 #include "vertical-canvas.hpp"
 
 #include <list>
+#include <algorithm>
+#include <cstdint>
 #include <exception>
 
 #include "version.h"
@@ -74,6 +76,69 @@ static bool IsTwitchEbcVerticalEncoderSelected(obs_data_t *settings)
 
 	const char *selected_encoder = obs_data_get_string(settings, "video_encoder");
 	return selected_encoder && strcmp(selected_encoder, TWITCH_EBC_VERTICAL_ENCODER) == 0;
+}
+
+static bool IsInstagramEbcTrackSelected(obs_data_t *settings)
+{
+	return settings && obs_data_get_bool(settings, "instagram_target") &&
+		obs_data_get_bool(settings, "instagram_ebc_reuse");
+}
+static bool GetInstagramEbcEncoderFrameRate(obs_encoder_t *encoder, uint32_t &numerator, uint32_t &denominator)
+{
+	if (!encoder) return false;
+	video_t *parentVideo = obs_encoder_parent_video(encoder);
+	if (!parentVideo) parentVideo = obs_encoder_video(encoder);
+	const struct video_output_info *info = parentVideo ? video_output_get_info(parentVideo) : nullptr;
+	if (!info || !info->fps_num || !info->fps_den) return false;
+	const uint64_t effectiveDenominator = static_cast<uint64_t>(info->fps_den) * (std::max)(1U, obs_encoder_get_frame_rate_divisor(encoder));
+	if (effectiveDenominator > UINT32_MAX) return false;
+	numerator = info->fps_num;
+	denominator = static_cast<uint32_t>(effectiveDenominator);
+	return true;
+}
+// Instagram-only reuse path. TikTok continues to use its original Vertical Canvas path.
+static obs_encoder_t *GetInstagramEbcEncoderForOutput(obs_data_t *settings)
+{
+	if (!IsInstagramEbcTrackSelected(settings)) return nullptr;
+	const char *savedOutputName = obs_data_get_string(settings, "instagram_ebc_output_name");
+	const int selectedIndex = static_cast<int>(obs_data_get_int(settings, "instagram_ebc_video_index"));
+	const uint32_t expectedWidth = static_cast<uint32_t>(obs_data_get_int(settings, "instagram_ebc_width"));
+	const uint32_t expectedHeight = static_cast<uint32_t>(obs_data_get_int(settings, "instagram_ebc_height"));
+	const uint32_t expectedFpsNum = static_cast<uint32_t>(obs_data_get_int(settings, "instagram_ebc_fps_num"));
+	const uint32_t expectedFpsDen = static_cast<uint32_t>(obs_data_get_int(settings, "instagram_ebc_fps_den"));
+	if (!savedOutputName || !*savedOutputName || selectedIndex < 0 || !expectedWidth || !expectedHeight || !expectedFpsNum || !expectedFpsDen) return nullptr;
+	struct Search {
+		const char *savedOutputName;
+		int selectedIndex;
+		uint32_t width, height, fpsNum, fpsDen;
+		obs_encoder_t *result = nullptr;
+	};
+	Search search{savedOutputName, selectedIndex, expectedWidth, expectedHeight, expectedFpsNum, expectedFpsDen, nullptr};
+	obs_enum_outputs([](void *opaque, obs_output_t *output) {
+		auto *search = static_cast<Search *>(opaque);
+		if (search->result || !obs_output_active(output)) return !search->result;
+		const char *outputName = obs_output_get_name(output);
+		static constexpr char ebcPrefix[] = "aitum_multi_ebc_output_";
+		if (!outputName || strncmp(outputName, ebcPrefix, sizeof(ebcPrefix)-1) != 0) return true;
+		const char *suffix = outputName + sizeof(ebcPrefix)-1;
+		if (strcmp(suffix, search->savedOutputName) != 0) return true;
+		auto *encoder = obs_output_get_video_encoder2(output, static_cast<size_t>(search->selectedIndex));
+		if (!encoder) return true;
+		uint32_t actualFpsNum=0, actualFpsDen=0;
+		const bool fpsOk=GetInstagramEbcEncoderFrameRate(encoder,actualFpsNum,actualFpsDen);
+		const bool matches=obs_encoder_get_width(encoder)==search->width && obs_encoder_get_height(encoder)==search->height &&
+			fpsOk && actualFpsNum==search->fpsNum && actualFpsDen==search->fpsDen;
+		if (!matches) {
+			blog(LOG_WARNING,"[Vertical Canvas] Instagram selected Twitch EBC track no longer matches: output='%s' index=%d expected=%ux%u @ %u/%u FPS",
+			     outputName,search->selectedIndex,search->width,search->height,search->fpsNum,search->fpsDen);
+			return true;
+		}
+		search->result=obs_encoder_get_ref(encoder);
+		blog(LOG_INFO,"[Vertical Canvas] Instagram reusing Twitch EBC output '%s' track %d: %ux%u @ %u/%u FPS",
+		     outputName,search->selectedIndex,search->width,search->height,search->fpsNum,search->fpsDen);
+		return false;
+	},&search);
+	return search.result;
 }
 
 static bool ConfirmIndependentVerticalEncoderFallback(QWidget *parent)
@@ -6687,6 +6752,19 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			     it->name.c_str());
 		}
 	}
+	if (IsInstagramEbcTrackSelected(it->settings)) {
+		auto ebc_encoder = GetInstagramEbcEncoderForOutput(it->settings);
+		if (!ebc_encoder) {
+			blog(LOG_ERROR, "[Vertical Canvas] Refusing to start Instagram '%s': selected Twitch EBC track is unavailable or changed; no fallback encoder will be created.", it->name.c_str());
+			if (started_video) DestroyVideo();
+			it->stopping = true;
+			return;
+		}
+		auto old_encoder = obs_output_get_video_encoder(it->output);
+		if (old_encoder != ebc_encoder) obs_output_set_video_encoder(it->output, ebc_encoder);
+		obs_encoder_release(ebc_encoder);
+		reused_twitch_ebc_encoder = true;
+	}
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
@@ -7158,21 +7236,17 @@ void CanvasDock::StartStream()
 		}
 	}
 	auto try_set_twitch_ebc_encoder_for_output = [this](obs_output_t *output, obs_data_t *settings) {
-		if (!IsTwitchEbcVerticalEncoderSelected(settings))
-			return false;
-		auto ebc_encoder = GetStreamVideoEncoder(true);
-		if (!ebc_encoder)
-			return false;
+		obs_encoder_t *ebc_encoder = nullptr;
+		if (IsTwitchEbcVerticalEncoderSelected(settings)) ebc_encoder = GetStreamVideoEncoder(true);
+		else if (IsInstagramEbcTrackSelected(settings)) ebc_encoder = GetInstagramEbcEncoderForOutput(settings);
+		else return false;
+		if (!ebc_encoder) return false;
 		auto old_encoder = obs_output_get_video_encoder(output);
-		if (old_encoder != ebc_encoder) {
-			obs_output_set_video_encoder(output, ebc_encoder);
-			// The output takes its own reference; release this temporary one.
-			obs_encoder_release(ebc_encoder);
-		} else {
-			obs_encoder_release(ebc_encoder);
-		}
+		if (old_encoder != ebc_encoder) obs_output_set_video_encoder(output, ebc_encoder);
+		obs_encoder_release(ebc_encoder);
 		return true;
 	};
+	std::vector<std::string> unavailable_instagram_outputs;
 	auto set_video_encoder_for_output = [this, &video_encoder](obs_output_t *output) {
 		// All ordinary vertical destinations share one fallback encoder when
 		// Twitch EBC is not available or the destination opted out.
@@ -7199,9 +7273,16 @@ void CanvasDock::StartStream()
 		obs_data_release(s);
 
 		CreateStreamOutput(it);
+		const bool instagramEbcSelected = IsInstagramEbcTrackSelected(it->settings);
+		const bool reused_instagram_ebc_encoder = instagramEbcSelected && try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
+		if (instagramEbcSelected && !reused_instagram_ebc_encoder) {
+			unavailable_instagram_outputs.push_back(it->name);
+			blog(LOG_ERROR, "[Vertical Canvas] Skipping Instagram '%s': selected Twitch EBC video track unavailable; no fallback encoder will be created.", it->name.c_str());
+			continue;
+		}
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
-			const bool reused_twitch_ebc_encoder =
+			const bool reused_twitch_ebc_encoder = reused_instagram_ebc_encoder ||
 				try_set_twitch_ebc_encoder_for_output(it->output, it->settings);
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 			if (!reused_twitch_ebc_encoder &&
@@ -7290,7 +7371,7 @@ void CanvasDock::StartStream()
 			}
 		} else {
 			blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
-			if (!try_set_twitch_ebc_encoder_for_output(it->output, it->settings))
+			if (!reused_instagram_ebc_encoder && !try_set_twitch_ebc_encoder_for_output(it->output, it->settings))
 				set_video_encoder_for_output(it->output);
 			if (!audio_encoder)
 				audio_encoder = GetStreamAudioEncoder();
@@ -7312,6 +7393,10 @@ void CanvasDock::StartStream()
 	config_t *config = obs_frontend_get_profile_config();
 	bool success = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
+		if (std::find(unavailable_instagram_outputs.begin(), unavailable_instagram_outputs.end(), it->name) != unavailable_instagram_outputs.end()) {
+			it->stopping = true;
+			continue;
+		}
 		if (!it->enabled) {
 			continue;
 		}
@@ -9350,6 +9435,7 @@ static void PreserveTikTokOutputSettings(obs_data_t *previous, obs_data_t *incom
 		return;
 
 	static const char *stringKeys[] = {
+		"instagram_ebc_output_name",
 		"tiktok_method",
 		"tiktok_title",
 		"tiktok_rapidapi_key",
@@ -9370,6 +9456,9 @@ static void PreserveTikTokOutputSettings(obs_data_t *previous, obs_data_t *incom
 	}
 
 	static const char *boolKeys[] = {
+		"instagram_target",
+		"instagram_ebc_reuse",
+		"instagram_original_shared_encoder",
 		"tiktok_target",
 		"tiktok_allow_gifts",
 		"tiktok_allow_comments",
@@ -9380,6 +9469,14 @@ static void PreserveTikTokOutputSettings(obs_data_t *previous, obs_data_t *incom
 	for (const char *key : boolKeys) {
 		if (obs_data_has_user_value(previous, key))
 			obs_data_set_bool(incoming, key, obs_data_get_bool(previous, key));
+	}
+	static const char *intKeys[] = {
+		"instagram_ebc_video_index", "instagram_ebc_width", "instagram_ebc_height",
+		"instagram_ebc_fps_num", "instagram_ebc_fps_den",
+	};
+	for (const char *key : intKeys) {
+		if (obs_data_has_user_value(previous, key))
+			obs_data_set_int(incoming, key, obs_data_get_int(previous, key));
 	}
 }
 
