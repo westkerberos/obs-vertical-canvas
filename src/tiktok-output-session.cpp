@@ -757,6 +757,7 @@ bool TikTokOutputSession::Start(const TikTokOutputConfig &config, obs_output *ou
     error_.clear();
     server_.clear();
     key_.clear();
+    primaryOutput_ = output;
 
     if (config.method == "streamlabs") {
         if (config.streamlabsAccessToken.empty()) {
@@ -898,6 +899,13 @@ bool TikTokOutputSession::LandscapeFailed() const
     return dual_ && dual_->landscapeFailed;
 }
 
+bool TikTokOutputSession::LandscapeActive() const
+{
+    return dual_ && dual_->landscapeOutput &&
+        !dual_->stopping.load(std::memory_order_acquire) &&
+        obs_output_active(dual_->landscapeOutput);
+}
+
 bool TikTokOutputSession::LandscapeRetryAvailable() const
 {
     return dual_ && dual_->LandscapeRetryAvailable();
@@ -911,6 +919,61 @@ bool TikTokOutputSession::RetryLandscape(QString *error)
         return false;
     }
     return dual_->RetryLandscape(error);
+}
+
+bool TikTokOutputSession::PortraitRetryAvailable() const
+{
+    return primaryOutput_ && !stopping_.load(std::memory_order_acquire) &&
+        !obs_output_active(primaryOutput_);
+}
+
+bool TikTokOutputSession::RetryPortrait(QString *error)
+{
+    if (!primaryOutput_ || stopping_.load(std::memory_order_acquire)) {
+        if (error)
+            *error = "TikTok Portrait is no longer available for retry.";
+        return false;
+    }
+    if (obs_output_active(primaryOutput_)) {
+        if (error)
+            *error = "TikTok Portrait is already active.";
+        return false;
+    }
+
+    const std::string server = liveStudio_ ? liveStudio_->Server() : server_;
+    const std::string key = liveStudio_ ? liveStudio_->Key() : key_;
+    if (server.empty() || key.empty()) {
+        if (error)
+            *error = "The current TikTok Portrait endpoint is unavailable; start a new LIVE session.";
+        return false;
+    }
+
+    auto *service = obs_output_get_service(primaryOutput_);
+    if (!service) {
+        if (error)
+            *error = "TikTok Portrait has no OBS service assigned.";
+        return false;
+    }
+
+    OBSDataAutoRelease settings = obs_service_get_settings(service);
+    if (!settings)
+        settings = obs_data_create();
+    obs_data_set_string(settings, "server", server.c_str());
+    obs_data_set_string(settings, "key", key.c_str());
+    obs_data_set_string(settings, "bearer_token", key.c_str());
+    obs_service_update(service, settings);
+    obs_output_set_last_error(primaryOutput_, "");
+
+    const bool started = obs_output_start(primaryOutput_);
+    const char *detail = obs_output_get_last_error(primaryOutput_);
+    blog(started ? LOG_INFO : LOG_ERROR,
+        "[Vertical Canvas] TikTok portrait manual retry: started=%s active=%s",
+        started ? "true" : "false", obs_output_active(primaryOutput_) ? "true" : "false");
+    if (!started && error) {
+        *error = detail && *detail ? QString::fromUtf8(detail)
+            : QString("OBS could not restart the TikTok Portrait transport.");
+    }
+    return started;
 }
 
 void TikTokOutputSession::ConfirmStarted()
@@ -971,6 +1034,7 @@ void TikTokOutputSession::Stop()
     streamlabsId_.clear();
     server_.clear();
     key_.clear();
+    primaryOutput_ = nullptr;
 }
 
 QString TikTokOutputSession::Error() const
