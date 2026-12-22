@@ -7041,7 +7041,7 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 		}
 	} else {
 		blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
-		if (!reused_twitch_ebc_encoder) {
+		if (!reused_ebc_video_encoder) {
 			auto old_enc = obs_output_get_video_encoder(it->output);
 			auto new_enc = GetStreamVideoEncoder();
 			if (old_enc != new_enc)
