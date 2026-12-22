@@ -77,8 +77,13 @@ public:
 	std::string stream_server;
 	bool enabled = true;
 	bool stopping = false;
-	// Prevent nested OnStreamStop calls from finalizing and releasing the same
-	// TikTok session while Stop() is pumping the Qt event loop.
+	// Distinguish an intentional operator stop from a platform/transport stop.
+	// Unexpected Portrait failure must not tear down the still-running session
+	// or its independent Landscape feed.
+	bool userStopRequested = false;
+	bool tiktokPortraitFailed = false;
+	// Prevent nested output-stop callbacks from finalizing the same TikTok
+	// session while Stop() is pumping the Qt event loop.
 	bool tiktokStopInProgress = false;
 	std::shared_ptr<TikTokOutputSession> tiktokSession;
 	std::string active_server;
@@ -349,7 +354,7 @@ private:
 
 	void TryRemux(QString path);
 	void StartStreamOutput(std::vector<StreamServer>::iterator it);
-	void CreateStreamOutput(std::vector<StreamServer>::iterator it);
+	bool CreateStreamOutput(std::vector<StreamServer>::iterator it);
 	bool PrepareTikTokOutput(std::vector<StreamServer>::iterator it);
 
 	void StreamButtonMultiMenu(QMenu *menu);
@@ -414,7 +419,7 @@ private slots:
 	void OnRecordStop(int code, QString last_error);
 	void OnReplaySaved();
 	void OnStreamStart();
-	void OnStreamStop(int code, QString last_error, QString stream_server, QString stream_key);
+	void OnStreamOutputStop(obs_output_t *output, int code, QString last_error);
 	void OnTikTokLandscapeFailure(obs_output_t *output, const QString &message);
 	void OnReplayBufferStart();
 	void OnReplayBufferStop(int code, QString last_error);
