@@ -87,13 +87,6 @@ static bool IsInstagramEbcTrackSelected(obs_data_t *settings)
 		obs_data_get_bool(settings, "instagram_ebc_reuse");
 }
 
-static bool IsInstagramOriginalSharedEncoderSelected(obs_data_t *settings)
-{
-	return settings && obs_data_get_bool(settings, "instagram_target") &&
-		obs_data_get_bool(settings, "instagram_original_shared_encoder") &&
-		!obs_data_get_bool(settings, "instagram_ebc_reuse");
-}
-
 static bool GetInstagramEbcEncoderFrameRate(obs_encoder_t *encoder, uint32_t &numerator, uint32_t &denominator)
 {
 	if (!encoder)
@@ -6949,8 +6942,7 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 		obs_encoder_release(ebc_encoder);
 		reused_ebc_video_encoder = true;
 	}
-	if (it->settings && obs_data_get_bool(it->settings, "advanced") &&
-	    !IsInstagramOriginalSharedEncoderSelected(it->settings) && obs_get_module("aitum-multistream")) {
+	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 		if (!reused_ebc_video_encoder) {
