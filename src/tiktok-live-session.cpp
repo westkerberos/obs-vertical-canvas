@@ -97,7 +97,27 @@ struct TikTokLiveSession::State {
         std::atomic<std::uint64_t> signedPackets{0}, noSeiPackets{0}, signingErrors{0};
         std::atomic<qint64> firstPacketAtMs{0}, lastPacketAtMs{0}, lastDtsUsec{0};
         std::atomic<qint64> nextProgressLogMs{0};
+        std::atomic_bool failed{false};
+        std::atomic_bool stopRequested{false};
         bool stopSignalConnected = false;
+        mutable std::mutex failureMutex;
+        QString failure;
+
+        void Fail(const QString &message)
+        {
+            {
+                std::lock_guard lock(failureMutex);
+                if (failure.isEmpty())
+                    failure = message;
+            }
+            failed.store(true, std::memory_order_release);
+        }
+
+        QString Error() const
+        {
+            std::lock_guard lock(failureMutex);
+            return failure;
+        }
     };
     std::vector<std::unique_ptr<Feed>> feeds;
     QTimer monitor;
@@ -172,7 +192,7 @@ struct TikTokLiveSession::State {
     {
         auto &feed = *static_cast<Feed *>(opaque);
         auto &state = *feed.owner;
-        if (!packet || !packet->data || state.failed)
+        if (!packet || !packet->data || state.failed || feed.failed.load(std::memory_order_acquire))
             return;
 
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -209,7 +229,7 @@ struct TikTokLiveSession::State {
             if (!codec || (strcmp(codec, "h264") != 0 && strcmp(codec, "hevc") != 0)) {
                 feed.signingErrors.fetch_add(1, std::memory_order_relaxed);
                 Report(feed, "unsupported_video_codec");
-                state.Fail("TikTok signing requires an H.264 or HEVC video encoder.");
+                feed.Fail(QStringLiteral("TikTok signing requires an H.264 or HEVC video encoder."));
                 return;
             }
 
@@ -257,7 +277,7 @@ struct TikTokLiveSession::State {
                     codec, static_cast<size_t>(packet->size), static_cast<long long>(packet->dts_usec),
                     packet->keyframe ? "true" : "false", detail.constData());
                 Report(feed, "packet_signing_error");
-                state.Fail(error);
+                feed.Fail(error);
                 return;
             }
         } else {
@@ -277,12 +297,32 @@ TikTokLiveSession::TikTokLiveSession() : state_(std::make_unique<State>())
 {
     QObject::connect(&state_->monitor, &QTimer::timeout, this, [this] {
         // OBS holds a mutex during packet callbacks. Stop only from the UI.
-        if (state_->failed) {
+        if (state_->failed)
             state_->monitor.stop();
-            for (const auto& feed : state_->feeds) if (feed->output) {
-                obs_output_set_last_error(feed->output, Error().toUtf8().constData());
+
+        for (const auto &feed : state_->feeds) {
+            if (!feed->output)
+                continue;
+
+            const bool sessionFailed = state_->failed.load(std::memory_order_acquire);
+            const bool feedFailed = feed->failed.load(std::memory_order_acquire);
+            if (!sessionFailed && !feedFailed)
+                continue;
+            if (feed->stopRequested.exchange(true, std::memory_order_acq_rel))
+                continue;
+
+            const QString message = sessionFailed
+                ? Error()
+                : feed->Error();
+            const QString safeMessage = message.isEmpty()
+                ? QStringLiteral("TikTok feed failed.")
+                : message;
+            obs_output_set_last_error(feed->output, safeMessage.toUtf8().constData());
+            // A feed-local packet/signing error must stop only that feed. A
+            // shared LIVE-session failure may stop both TikTok feeds, but it
+            // must never reach another OBS destination.
+            if (obs_output_active(feed->output))
                 obs_output_force_stop(feed->output);
-            }
         }
     });
 }
