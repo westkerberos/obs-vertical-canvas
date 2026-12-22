@@ -1,5 +1,6 @@
 #include "vertical-canvas.hpp"
 
+#include <algorithm>
 #include <list>
 #include <exception>
 #include <memory>
@@ -30,6 +31,7 @@
 #include "config-dialog.hpp"
 #include "display-helpers.hpp"
 #include "media-io/video-frame.h"
+#include "media-io/video-io.h"
 #include "multi-canvas-source.h"
 #include "name-dialog.hpp"
 #include "obs-websocket-api.h"
